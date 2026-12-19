@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blue Archive | Skill Timeline</title>
+<style>
+:root{color-scheme:dark}body{max-width:1460px;margin:28px auto;padding:0 18px;background:#111825;color:#edf5ff;font:15px system-ui}h1{margin:0;color:#72d6ff}p{color:#b9cbe1}.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:20px 0}button{background:#254364;color:#effaff;border:1px solid #5a91bb;border-radius:6px;padding:7px 11px;cursor:pointer}table{width:100%;border-collapse:collapse;background:#192437}th,td{border:1px solid #32455c;padding:6px;text-align:left}th{background:#213755;font-size:13px}input:not([type=file]){box-sizing:border-box;width:100%;min-width:60px;background:#101827;color:inherit;border:1px solid #3d546f;padding:6px;font:inherit}td.note{min-width:160px}tr.missing{background:#712d39}tr.review{background:#70571b;color:#fff3cb}a{color:#8bd8ff}video{max-width:760px;width:100%;display:block}small{color:#c5d6ea}#status{color:#8ee7af}.table{overflow:auto}
+</style>
+<h1>Blue Archive · EX Skill Timeline</h1><p>[[TITLE_SOURCE]]</p>
+<p>Coordinates: [[SIZE]], origin at the top left. Cost is estimated before the cast. Mark Time unclear only when the cast time cannot be read confidently.</p>
+<div class="toolbar"><button id="add">Add missed cast</button><button id="export">Export edited CSV</button><span id="status"></span></div>
+<div class="table"><table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<script>
+const headings=[[KEYS]], rows=[[ROWS]];
+const columns=['video_seconds','battle_time','cost_before','student','cursor','time_unclear'];
+const H=document.querySelector('#head'), B=document.querySelector('#body');
+function heading(text){const el=document.createElement('th');el.textContent=text;H.append(el);}
+headings.forEach(heading);heading('Evidence');
+function seconds(value){
+  const str=String(value??'').trim();
+  if(!str || !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(str))return NaN;
+  return str.split(':').reduce((s,k)=>60*s+Number(k),0);
+}
+function timeLabel(value){
+  const s=seconds(value);
+  if(!Number.isFinite(s))return '';
+  const ms=Math.round(s*1000);
+  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')+'.'+String(ms%1000).padStart(3,'0');
+}
+function formatNotes(r){return [r.time_unclear?'Time unclear':'',String(r.manual_note??'').trim()].filter(Boolean).join('; ');}
+function formatCursor(r){return r.cursor_x!=null && r.cursor_y!=null && r.cursor_x!=='' && r.cursor_y!==''?'('+r.cursor_x+', '+r.cursor_y+')':'';}
+function parseCursor(s){const m=/^(?:\(\s*(\d+)\s*,\s*(\d+)\s*\)|(\d+)\s*,\s*(\d+))$/.exec(s.trim());return m?'('+(m[1]??m[3])+', '+(m[2]??m[4])+')':null;}
+function studentGuess(r){
+  const score=r.student_review_similarity;
+  if(r.student||r.student_manually_cleared||!r.student_match_review||(!r.portrait_certain&&!Number.isInteger(r.student_review_slot))||
+     typeof r.student_review_guess!=='string'||!r.student_review_guess.trim()||typeof score!=='number'||!(score>0&&score<=1))return '';
+  return r.student_review_guess+'? · '+(100*score).toFixed(1)+'%';
+}
+function rowClass(r){
+  if(studentGuess(r))return 'review';
+  const empty=v=>v==null || String(v).trim()==='';
+  const cursor=r.cursor??formatCursor(r);
+  if(!timeLabel(r.video_seconds)||empty(r.battle_time)||empty(r.cost_before)||empty(r.student)||
+     (r.track_cursor!==false&&!parseCursor(cursor)))return 'missing';
+  return '';
+}
+function studentLabel(r){return r.copied_card===true?(r.student?r.student+' (c)':'Copied card'):(r.redraw_used?(r.redraw_icon_name||r.student||'Redraw')+' (0 cost, use '+r.redraw_used+'/3)':r.student);}
+function render(){
+  B.replaceChildren();
+  for(const r of rows){
+    const tr=document.createElement('tr');tr.className=rowClass(r);
+    for(const k of columns){
+      const td=document.createElement('td');
+      const i=document.createElement('input');i.setAttribute('aria-label',k);
+      if(k==='time_unclear'){
+        i.type='checkbox';i.checked=Boolean(r.time_unclear);
+        const label=document.createElement('label');label.append(i,' Time unclear');td.append(label);
+        const note=document.createElement('input');note.type='text';note.placeholder='Add a note';
+        note.setAttribute('aria-label','Manual note');note.value=r.manual_note??'';
+        note.oninput=()=>{r.manual_note=note.value;};td.append(note);
+        i.onchange=()=>{r.time_unclear=i.checked;tr.className=rowClass(r);};
+      }else{
+        i.value=(k==='cursor'?(r.cursor??formatCursor(r)):k==='video_seconds'?timeLabel(r[k]):r[k])??'';
+        i.oninput=()=>{r[k]=i.value;tr.className=rowClass(r);};
+        td.append(i);
+        if(k==='student' && studentGuess(r)){
+          const guess=document.createElement('small');
+          guess.textContent=studentGuess(r);
+          i.oninput=()=>{r[k]=i.value;tr.className=rowClass(r);guess.textContent=studentGuess(r);};
+          td.append(guess);
+        }
+        if(k==='student' && (r.copied_card===true || r.redraw_used || (r.auto_cast && r.card_cost!=null))){
+          const badge=document.createElement('small');
+          badge.textContent=r.auto_cast && !r.copied_card?'Auto cast · Card price: '+r.card_cost:r.redraw_used?'0 cost · use '+r.redraw_used+'/3':r.card_cost==null?'Copied card':'Copied card · Card price: '+r.card_cost;
+          td.append(badge);
+        }
+      }
+      tr.append(td);
+    }
+    const td=document.createElement('td');
+    if(r.frame){
+      const a=document.createElement('a');a.href=r.action_frame||r.frame;a.textContent=r.action_frame?'Card action frame':'Cast frame';a.target='_blank';a.rel='noopener';td.append(a,' ');
+    }
+    const x=document.createElement('button');x.textContent='Delete';x.onclick=()=>{if(confirm('Remove this row?')){rows.splice(rows.indexOf(r),1);render();}};
+    td.append(x);tr.append(td);B.append(tr);
+  }
+  if(!rows.length){const tr=B.insertRow(),td=tr.insertCell();td.colSpan=headings.length+1;td.textContent='No candidates. Check calibration or add a row.';}
+}
+document.querySelector('#add').onclick=()=>{rows.push({video_seconds:'',track_cursor:rows.some(row=>row.track_cursor!==false)||!rows.length});render();B.lastElementChild.scrollIntoView({block:'nearest'});};
+function quote(v){let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
+document.querySelector('#export').onclick=()=>{
+  const out=[];
+  for(const [n,r] of rows.entries()){
+    const s=r.cursor??formatCursor(r),p=s?parseCursor(s):'';
+    if(s && !p){alert('Row '+(n+1)+': enter the cursor as (X, Y), or leave it blank.');return;}
+    if(r.video_seconds!=null && r.video_seconds!=='' && !timeLabel(r.video_seconds)){alert('Row '+(n+1)+': enter a valid video time.');return;}
+    out.push([timeLabel(r.video_seconds),r.battle_time,r.cost_before,studentLabel(r),p,formatNotes(r)]);
+  }
+  const text='\ufeff'+[headings,...out].map(r=>r.map(quote).join(',')).join('\r\n')+'\r\n';
+  const href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));
+  const a=document.createElement('a');a.href=href;a.download='timeline-reviewed.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(href),2000);document.querySelector('#status').textContent='Edited CSV downloaded.';
+};render();
+</script>

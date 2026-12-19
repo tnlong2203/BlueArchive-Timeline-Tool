@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+results*/
+templates/
+*.mp4
+*.webm
+*.py[cod]
+.env
+.env.*
+.venv*/
+*.mov
+*.mkv
+*.avi
+*.zip
+settings.json
+timeline-edited.json
+Imported videos/

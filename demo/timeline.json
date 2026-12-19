@@ -1,0 +1,44 @@
+[
+  {
+    "video_seconds": 6.55,
+    "battle_time": "02:54.550",
+    "battle_seconds": 174.55,
+    "cost_before": 5.62,
+    "student": "Demo student A",
+    "status": "candidate",
+    "cursor_x": 1112,
+    "cursor_y": 529,
+    "notes": "",
+    "frame": "frames/001_cast.jpg",
+    "before_frame": "frames/001_before.jpg",
+    "time_unclear": false
+  },
+  {
+    "video_seconds": 12.35,
+    "battle_time": "02:49.187",
+    "battle_seconds": 169.187,
+    "cost_before": 6.18,
+    "student": "Demo student B",
+    "status": "candidate",
+    "cursor_x": 980,
+    "cursor_y": 610,
+    "notes": "",
+    "frame": "frames/002_cast.jpg",
+    "before_frame": "frames/002_before.jpg",
+    "time_unclear": false
+  },
+  {
+    "video_seconds": 20.7,
+    "battle_time": "02:42.033",
+    "battle_seconds": 162.033,
+    "cost_before": 4.27,
+    "student": "",
+    "status": "review",
+    "cursor_x": null,
+    "cursor_y": null,
+    "notes": "Time unclear",
+    "frame": "frames/003_cast.jpg",
+    "before_frame": "frames/003_before.jpg",
+    "time_unclear": true
+  }
+]

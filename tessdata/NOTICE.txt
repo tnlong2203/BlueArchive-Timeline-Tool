@@ -1,0 +1,4 @@
+English OCR data (eng.traineddata) from the Tesseract OCR project's tessdata_fast
+repository, release tag 4.1.0, commit 65727574dfcd264acbb0c3e07860e4e9e9b22185.
+Source: https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185
+This copy is unchanged and distributed under the accompanying Apache License 2.0.
