@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Moved the source and support files into `app/`. The Windows launcher stays at the top level.
+
 ## v1.0.43
 
 - In **Calibrate**, load a clear battle frame with all three skill cards sitting

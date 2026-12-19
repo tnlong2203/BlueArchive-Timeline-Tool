@@ -230,7 +230,7 @@ foreach ($item in $choices) {
         $link.Description = $marker
         $link.TargetPath = $env:BA_LINK_PYTHON
         $link.Arguments = $env:BA_LINK_ARGS
-        $link.WorkingDirectory = $env:BA_LINK_FOLDER
+        $link.WorkingDirectory = $env:BA_LINK_WORKDIR
         $link.Save()
         if ([System.IO.File]::Exists($item.Path)) {
             [Console]::WriteLine($item.Tag)
@@ -250,7 +250,12 @@ def create_windowed_shortcut(pythonw, launcher, env):
     if not powershell.is_file():
         return None
     args=subprocess.list2cmdline(["-E","-s",str(launcher)])
-    link_env={**env,"BA_LINK_PYTHON":str(pythonw),"BA_LINK_ARGS":args,"BA_LINK_FOLDER":str(launcher.parent)}
+    app_folder=launcher.parent
+    outer=app_folder.parent
+    # In the split package, keep the fallback link beside the top-level BAT.
+    link_folder=outer if app_folder.name=="app" and (outer/"Start Blue Archive Timeline.bat").is_file() else app_folder
+    link_env={**env,"BA_LINK_PYTHON":str(pythonw),"BA_LINK_ARGS":args,
+              "BA_LINK_FOLDER":str(link_folder),"BA_LINK_WORKDIR":str(app_folder)}
     try:
         result=subprocess.run([str(powershell),"-NoLogo","-NoProfile","-NonInteractive","-Command",SHORTCUT_SCRIPT],
                               env=link_env,stdin=subprocess.DEVNULL,capture_output=True,

@@ -157,6 +157,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs['env']['BA_LINK_ARGS'],f'-E -s "{launch}"')
         self.assertEqual(run.call_args.kwargs['env']['BA_LINK_PYTHON'],str(gui))
 
+    def test_split_package_keeps_folder_shortcut_beside_root_launcher(self):
+        package=self.root/'Package with spaces'
+        src=package/'app'
+        src.mkdir(parents=True)
+        (package/'Start Blue Archive Timeline.bat').touch()
+        ps=self.root/'Win'/'System32'/'WindowsPowerShell'/'v1.0'/'powershell.exe'
+        ps.parent.mkdir(parents=True)
+        ps.touch()
+        launch=src/'launch_blue_archive_timeline.pyw'
+        with patch.object(b.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'folder\n','')) as run:
+            self.assertEqual(b.create_windowed_shortcut(self.root/'pythonw.exe',launch,
+                             {**self.env,'SystemRoot':str(self.root/'Win')}),'folder')
+        passed=run.call_args.kwargs['env']
+        self.assertEqual(passed['BA_LINK_FOLDER'],str(package))
+        self.assertEqual(passed['BA_LINK_WORKDIR'],str(src))
+
     def test_windowed_entry_restores_tools_without_reinstalling(self):
         import runpy
         ff=self.root/'ffmpeg.exe'

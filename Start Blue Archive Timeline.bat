@@ -5,7 +5,7 @@ set "STUDIO_MODE="
 if /i "%~1"=="--setup-only" set "STUDIO_MODE=--setup-only"
 title Blue Archive Timeline - Windows setup
 cd /d "%~dp0" || goto :failed
-if not exist "bootstrap_windows.py" goto :extract
+if not exist "app\bootstrap_windows.py" goto :extract
 set "PYTEST=import sys, struct, _tkinter, venv; sys.exit(not ((3, 11) <= sys.version_info[:2] <= (3, 14) and struct.calcsize('P') == 8))"
 
 rem Prefer to reuse the app environment or a suitable installed Python.
@@ -67,7 +67,7 @@ for %%P in ("%SystemRoot%\py.exe" "%LOCALAPPDATA%\Programs\Python\Launcher\py.ex
 goto :python_failed
 
 :run
-"%STUDIO_PY%" %STUDIO_PY_ARG% -E -s "%~dp0bootstrap_windows.py" %STUDIO_MODE%
+"%STUDIO_PY%" %STUDIO_PY_ARG% -E -s "%~dp0app\bootstrap_windows.py" %STUDIO_MODE%
 if not errorlevel 1 exit /b 0
 goto :failed
 :extract

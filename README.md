@@ -4,7 +4,7 @@ Turn a Blue Archive replay into an editable EX skill timeline. The app reads the
 
 ## Quick start (Windows)
 
-1. On GitHub, choose **Code → Download ZIP** and extract the files.
+1. On GitHub, choose **Code → Download ZIP** and extract everything. Keep the `app` folder next to the launcher.
 2. Double-click **Start Blue Archive Timeline.bat**. The first run needs internet to install any missing tools. Next time, use the desktop shortcut.
 3. In **Video**, choose a recording or paste a supported public video link. Set **Start** and **End**, or choose **Use whole video**, then click **Analyze video**.
 4. Name any unfamiliar cards when prompted. In **Timeline**, use **Next to review** to check flagged rows, then **Export** to save CSV or plain text.
