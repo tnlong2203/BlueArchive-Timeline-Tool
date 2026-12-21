@@ -31,15 +31,16 @@ class LinkedPaymentTests(unittest.TestCase):
     def test_missing_card_price_can_use_repeated_meter_digits(self):
         from types import SimpleNamespace
 
-        from split_payment import meter_badge_spends
+        from split_payment import meter_digits, resolve_spends
 
         def measured(digits):
             values=[6.64]*5+[4.82]*3+[2.13]*9
             samples=[(9.92+i/60,digits[i],v) for i,v in enumerate(values)]
             engine=SimpleNamespace(crop=lambda image,roi:image,
                                    ocr_batch=lambda images,*args:images)
-            return meter_badge_spends(engine,{'cost_digit_roi':None},samples,
-                                      read_pair(samples,10.),'tesseract')
+            digits=meter_digits(engine,{'cost_digit_roi':None},samples,read_pair(samples,10.),'tesseract')
+            result=resolve_spends((1.82,2.69),(set(),{3}),digits,False)
+            return result[0] if result else None
 
         self.assertEqual(measured([7]*5+[5]*3+[2]*9),(2,3))
         self.assertEqual(measured([7]*5+[5,None,5]+[2]*9),(2,3))
@@ -49,3 +50,39 @@ class LinkedPaymentTests(unittest.TestCase):
         self.assertIsNone(measured([7]*5+[6]*3+[2]*9))
         self.assertIsNone(measured([7]*5+[5]*3+[5]*9))
         self.assertIsNone(measured([7,7,6,6,7]+[5]*3+[2]*9))
+
+    def test_recover_when_one_price_and_middle_meter_digit_are_unreadable(self):
+        from split_payment import resolve_spends
+
+        observed=(1.82,2.73)
+        self.assertEqual(resolve_spends(observed,(set(),{3}),(7,None,2),True),
+                         ((2,3),'separate_bar_steps'))
+        self.assertEqual(resolve_spends(observed,(set(),set()),(7,None,2),True),
+                         ((2,3),'separate_bar_steps'))
+        self.assertIsNone(resolve_spends(observed,(set(),{3}),(7,None,2),False))
+        self.assertIsNone(resolve_spends(observed,(set(),set()),(None,None,2),True))
+
+    def test_geometry_does_not_override_card_price_or_contradictory_digits(self):
+        from split_payment import resolve_spends
+
+        self.assertIsNone(resolve_spends((1.82,2.73),({4},{3}),(7,None,2),True))
+        self.assertIsNone(resolve_spends((1.82,2.73),(set(),{3}),(7,None,4),True))
+        self.assertIsNone(resolve_spends((1.82,2.73),(set(),{3}),(7,6,2),True))
+        self.assertIsNone(resolve_spends((1.52,2.73),(set(),{3}),(7,None,2),True))
+
+    def test_two_fill_thresholds_and_live_visibility_must_agree(self):
+        from types import SimpleNamespace
+
+        from split_payment import stable_meter_geometry
+
+        levels=[6.64]*5+[4.82]*3+[2.13]*9
+        engine=SimpleNamespace(resume_control_level=lambda image:image[0],
+                               meter_front=lambda image,*args:image[1])
+
+        def accepted(visibility, alternate):
+            frames=[(9.92+i/60,(visibility[i],alternate[i]),v) for i,v in enumerate(levels)]
+            return stable_meter_geometry(engine,{},frames,read_pair(frames,10.))
+
+        self.assertTrue(accepted([200]*17,levels))
+        self.assertFalse(accepted([200]*5+[20]*3+[200]*9,levels))
+        self.assertFalse(accepted([200]*17,[6.64]*5+[4.51]*3+[2.13]*9))

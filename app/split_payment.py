@@ -53,27 +53,71 @@ def read_pair(samples,at):
     return a,b,c,d,early
 
 
-def meter_badge_spends(e,cfg,samples,pair,tess):
-    """Cross-check the three plateaus when card-price OCR is unreadable."""
+def meter_groups(samples,pair):
     a,b,c,d,early=pair
-    levels=(a[2],b[2],d[2])
-    groups=(early[-4:], [q for q in samples if b[0]<=q[0]<=c[0]],
+    return (early[-4:], [q for q in samples if b[0]<=q[0]<=c[0]],
             [q for q in samples if d[0]<=q[0]<=d[0]+.08][:5])
+
+
+def meter_digits(e,cfg,samples,pair,tess):
+    """A blank OCR reading isn't a contrary measurement."""
+    a,b,c,d,_=pair
     digits=[]
-    for group,level in zip(groups,levels):
+    for group,level in zip(meter_groups(samples,pair),(a[2],b[2],d[2])):
         crops=[e.crop(im,cfg['cost_digit_roi']) for _,im,v in group
                if v is not None and abs(v-level)<=.25]
         counts=Counter(v for v in e.ocr_batch(crops,True,tess) if type(v) is int and 0<=v<=11)
         strong=[v for v,n in counts.items() if n>=2]
-        if len(strong)!=1 or abs(strong[0]-level)>1.15:
-            return None
-        digits.append(strong[0])
-    result=(digits[0]-digits[1],digits[1]-digits[2])
-    # A fractional recharge can move a digit by one even when it isn't
-    # a payment; require both movements in the independent fill geometry.
-    if not all(price_match(delta,price) for delta,price in zip((a[2]-b[2],c[2]-d[2]),result)):
+        digits.append(strong[0] if len(strong)==1 else None)
+    return tuple(digits)
+
+
+def resolve_spends(observed,readings,digits,stable_geometry):
+    """Resolve two independently observed debits, not two guesses from a net drop."""
+    options=[{v for v in r if price_match(d,v)} for d,r in zip(observed,readings)]
+    if all(len(o)==1 for o in options):
+        return tuple(next(iter(o)) for o in options),'card_badges'
+    before,middle,after=digits
+    if None not in digits:
+        labeled=(before-middle,middle-after)
+        if all(price_match(d,n) and (not r or n in r)
+               for d,n,r in zip(observed,labeled,readings)):
+            return labeled,'meter_badge_and_bar'
+    if not stable_geometry or None not in digits:
         return None
-    return result
+    measured=tuple(round(d) for d in observed)
+    if not all(1<=n<=11 and abs(d-n)<=.32 and (not r or n in r)
+               for d,n,r in zip(observed,measured,readings)):
+        return None
+    # A verified price, or both outer meter digits agreeing with the total,
+    # anchors the bar when the brief middle digit is obscured or unreadable.
+    # A one-digit boundary difference is possible as the cost recharges.
+    if not any(r for r in readings) and (before is None or after is None
+                                             or before-after!=sum(measured)):
+        return None
+    expected=(measured[0],measured[1],sum(measured))
+    pairs=((before,middle),(middle,after),(before,after))
+    if any(a is not None and b is not None and (a<=b or abs(a-b-n)>1)
+           for (a,b),n in zip(pairs,expected)):
+        return None
+    return measured,'separate_bar_steps'
+
+
+def stable_meter_geometry(e,cfg,samples,pair):
+    """All three levels persist on live, positive meter frames, not a flash."""
+    a,b,c,d,_=pair
+    # A real intermediate shelf must survive for more than one sampled image.
+    for group,level,needed in zip(meter_groups(samples,pair),(a[2],b[2],d[2]),(2,2,3)):
+        seen=[]
+        for t,im,value in group:
+            if value is None or abs(value-level)>.18 or e.resume_control_level(im)<104:
+                continue
+            relaxed=e.meter_front(im,cfg,96)
+            if relaxed is not None and abs(relaxed-value)<=.22:
+                seen.append(t)
+        if len(seen)<needed or seen[-1]-seen[0]<.015:
+            return False
+    return True
 
 
 def recover(e,path,cfg,rows,out,tess,start,end,edges):
@@ -115,22 +159,26 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
         (x,slot_a),(y,slot_b)=sorted(empty)
         if not .075<=y-x<=.42:
             continue
-        # Printed prices take priority over the less precise meter digits.
-        prices=[]
-        all_readings=[]
-        for slot,spend in ((slot_a,a[2]-b[2]),(slot_b,c[2]-d[2])):
-            readings=resting_prices(e,cfg,early[-5:],slot,tess)
-            all_readings.append(readings)
-            options={v for v in readings if price_match(spend,v)}
-            prices.append(next(iter(options)) if len(options)==1 else None)
-        if None in prices:
-            # Missing OCR in one lane must not erase a second proven debit.
-            # But don't override a visible, contradictory printed price.
-            measured=meter_badge_spends(e,cfg,samples,pair,tess)
-            if measured is None or any(
-                    (p is not None and p!=m) or (p is None and flags and m not in flags)
-                    for p,m,flags in zip(prices,measured,all_readings)):
-                continue
+        observed=(a[2]-b[2],c[2]-d[2])
+        readings=[resting_prices(e,cfg,early[-5:],slot,tess) for slot in (slot_a,slot_b)]
+        result=resolve_spends(observed,readings,(None,None,None),False)
+        if result is None:
+            digits=meter_digits(e,cfg,samples,pair,tess)
+            if any(v is not None and abs(v-level)>1.15
+                   for v,level in zip(digits,(a[2],b[2],d[2]))):
+                continue  # A repeated contradictory digit is not an unreadable digit.
+            result=resolve_spends(observed,readings,digits,False)
+            if result is None and stable_meter_geometry(e,cfg,samples,pair):
+                # Prevent a previously empty lane from being interpreted as
+                # one of the cards that paid for this burst.
+                clean=[im for _,im,_ in early if e.resume_control_level(im)>=104][-3:]
+                if len(clean)>=2 and all(
+                        sum(not e.empty_wordmark(e.card_preview(im,rois[slot],False)) for im in clean)>=2
+                        for slot in (slot_a,slot_b)):
+                    result=resolve_spends(observed,readings,digits,True)
+        if result is None:
+            continue
+        prices,spend_source=result
         # Retain the standard clock check. If a key frame is unreadable,
         # seek a few more frames rather than rejecting the split outright.
         second=min(visible,key=lambda p:abs(p[0]-y-.045))
@@ -151,8 +199,7 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
             # transition, not from a red selection ribbon.
             row['portrait_evidence'][0]['raised']=False
             row.update(split_payment=True,auto_cast=True)
-            if price is None:
-                row['split_cost_source']='meter_badge_and_bar'
+            row['split_cost_source']=spend_source
         rows.remove(old)
         n+=1
     if n:

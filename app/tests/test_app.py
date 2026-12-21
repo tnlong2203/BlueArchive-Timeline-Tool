@@ -15,7 +15,7 @@ from unittest.mock import patch
 from blue_archive_timeline import Workbench, validate_row, DEMO, read_json, put_json, new_profile, portrait_record
 from test_timeline import fake, pointer, t, ROOT
 from PIL import Image
-from jobs import ScanProcess
+from jobs import ScanCancelled, ScanProcess
 
 class InputValidation(unittest.TestCase):
     def test_upgrade_removes_only_legacy_managed_portrait_files(self):
@@ -1292,6 +1292,29 @@ class DesktopSmoke(unittest.TestCase):
             self.assertEqual(str(a.progress['mode']),mode)
             self.assertIn(notice,a.notice.get())
         self.assertFalse(a.automatic_student_blank({'inferred_cast_group':'combined'}))
+
+    def test_live_analysis_timer_runs_through_checking_and_clears(self):
+        a=self.app
+
+        def poll_at(now):
+            self.root.after_cancel(a.poll_id)
+            with patch('blue_archive_timeline.time.perf_counter',return_value=now):
+                a.poll()
+
+        self.assertEqual(a.scan_elapsed.get(),'')
+        a.message_queue.put(('scan_started',100.0))
+        a.message_queue.put(('scan_progress',('Analysis','Scanning frames',42)))
+        poll_at(101.8)
+        self.assertEqual(a.scan_elapsed.get(),'Elapsed: 00:01')
+        a.message_queue.put(('scan_progress',('Analysis','Checking casts',None)))
+        poll_at(161.0)
+        self.assertEqual(a.scan_elapsed.get(),'Elapsed: 01:01')
+        self.assertIn('Checking casts',a.notice.get())
+        a.message_queue.put(('done',(None,None,ScanCancelled())))
+        poll_at(165)
+        self.assertEqual(a.scan_elapsed.get(),'')
+        self.assertIsNone(a.scan_started_at)
+        self.assertIn('Analysis canceled',a.notice.get())
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('tesseract'),'requires video/OCR executables')
     def test_analyze_from_desktop_entry_point(self):

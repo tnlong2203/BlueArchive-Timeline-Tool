@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.51
+
+- Keep two close paid casts separate when the live bar shows two stable drops and both cards leave, even if some price or meter digits are unreadable.
+- Show a live elapsed timer during frame scanning and cast checks.
+
 ## v1.0.50
 
 - Remove the comparison checkbox. Analyze runs once and still shows progress and elapsed time.

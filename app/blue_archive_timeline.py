@@ -357,6 +357,8 @@ class Workbench:
         self.session_tracks_cursor=True
         self.scan_summary=tk.StringVar(value='')
         self.scan_progress_caption=None
+        self.scan_started_at=None
+        self.scan_elapsed=tk.StringVar(value='')
         self.at=tk.StringVar(value='0:00')
         self.width=tk.StringVar(value=str(self.cfg['output_size'][0]))
         self.height=tk.StringVar(value=str(self.cfg['output_size'][1]))
@@ -408,7 +410,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.50')
+        r.title('Blue Archive Timeline v1.0.51')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -502,6 +504,7 @@ class Workbench:
         foot=ttk.Frame(outer)
         foot.pack(side='bottom',before=self.tabs,fill='x',pady=(8,0))
         self.progress=ttk.Progressbar(foot,mode='indeterminate',length=140)
+        self.elapsed_display=ttk.Label(foot,textvariable=self.scan_elapsed,style='Muted.TLabel')
         ttk.Label(foot,textvariable=self.notice,style='Muted.TLabel').pack(side='left',fill='x')
 
     def build_input(self):
@@ -808,6 +811,9 @@ class Workbench:
                     self.logline(data)
                     if self.scan_progress_caption is None:
                         self.notice.set(data[:130])
+                elif name=='scan_started':
+                    self.scan_started_at=data
+                    self.elapsed_display.pack(side='right',padx=(10,0))
                 elif name=='scan_progress':
                     caption,phase,value=data
                     self.scan_progress_caption=caption
@@ -825,6 +831,9 @@ class Workbench:
                 elif name=='done':
                     self.busy=False
                     self.scan_progress_caption=None
+                    self.scan_started_at=None
+                    self.scan_elapsed.set('')
+                    self.elapsed_display.pack_forget()
                     self.progress.stop()
                     self.progress.pack_forget()
                     self.go.state(['!disabled'])
@@ -846,6 +855,8 @@ class Workbench:
                         self.safe(lambda:callback(result))
         except queue.Empty:
             pass
+        if self.scan_started_at is not None:
+            self.scan_elapsed.set('Elapsed: '+scan_timing.live_elapsed_label(time.perf_counter()-self.scan_started_at))
         self.poll_id=self.root.after(75,self.poll)
 
     def on_destroy(self,event):
@@ -1012,6 +1023,7 @@ class Workbench:
                         if msg.startswith('Analyzing only '):
                             # Do not count downloading the video or starting Python.
                             started=time.perf_counter()
+                            self.message_queue.put(('scan_started',started))
                             emit_progress('Scanning frames')
                         if msg=='SCAN_PHASE checking':
                             emit_progress('Checking casts')

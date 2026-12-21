@@ -12,6 +12,11 @@ def elapsed_label(seconds):
     return f'{minutes}:{sec:02d}'
 
 
+def live_elapsed_label(seconds):
+    minutes, second = divmod(max(0,int(seconds)),60)
+    return f'{minutes:02d}:{second:02d}'
+
+
 def summary(timing):
     """Counts are raw scan rows, not a measure of accuracy."""
     if not isinstance(timing, dict) or not isinstance(timing.get('new'), dict):
