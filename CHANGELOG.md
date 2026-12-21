@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.46
+
+- Credit the card that spent cost and departed, not an abandoned hold.
+- Recover rapid consecutive casts and use nearby source frames to split independently verified payments.
+- Ignore high-meter display flashes when the hand and balance show no spend.
+
 ## v1.0.45
 
 - Recover fast, confirmed paid casts when a pause or card overlay interrupts the cost reading.

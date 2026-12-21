@@ -2209,6 +2209,8 @@ def _analyze(source,cfg,out,start,end,defer_table):
     awaiting_name=[]
     verify_edges=set()
     late_rapid={}
+    rapid_seeds=[]
+    paid_edges=[]
     last_paid_slot=None
     resume_probe=None
     recent=deque(maxlen=max(5,round(.93*cfg['sample_fps'])+2))
@@ -2496,6 +2498,12 @@ def _analyze(source,cfg,out,start,end,defer_table):
                 b=None
             history=tuple(recent)
             sample=(sec,img,b)
+            if (recent and b is not None and recent[-1][2] is not None
+                    and recent[-1][2]-b>=cfg['cast_drop_min']
+                    and strict_front_fell(recent[-1],sample,cfg)):
+                paid_edges.append(sec)
+                if .07<=sec-last_ts<=.42:
+                    rapid_seeds.append(sec)
             redraw.observe(sample)
             stance.observe(sec,img)
             if stance.enabled:
@@ -2646,11 +2654,19 @@ def _analyze(source,cfg,out,start,end,defer_table):
                             cfg,out,start,end,tesseract,students,cursor)
             from held_payment import recover as recover_held_payments
             recover_held_payments(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end,stance.holds)
+            from split_payment import recover as recover_split_payments
+            recover_split_payments(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end,paid_edges)
+            from switch_payment import repair as repair_card_switches
+            repair_card_switches(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end)
+            from rapid_payment import recover as recover_rapid_payments
+            recover_rapid_payments(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end,rapid_seeds)
             ordered=sorted(rows,key=lambda r:r['video_seconds'])
             # The retries do not feed back into cast, copy, or payment detection.
             from field_retry import retry_missing_fields
             retry_missing_fields(path,ordered,cfg,start,end,tesseract,cursor)
-            from flash_veto import remove_meter_flashes
+            from flash_veto import remove_held_meter_flashes, remove_idle_meter_flashes, remove_meter_flashes
+            remove_held_meter_flashes(sys.modules[__name__],ordered,cfg,out,tesseract)
+            remove_idle_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             remove_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             rows[:]=ordered
             from adaptive_portrait import add_outgoing_evidence
