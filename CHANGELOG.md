@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.47
+
+- Distinguish Charge from Shoot by the first card that refills the paying slot, including pauses and greyed-out redraws.
+- Recheck outgoing portraits hidden by a cast effect before matching the returned card. This does not add or remove casts.
+
 ## v1.0.46
 
 - Credit the card that spent cost and departed, not an abandoned hold.

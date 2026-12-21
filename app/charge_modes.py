@@ -348,6 +348,7 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
         return found
     families=[]
     actions={}
+    matched={}
     for i,(row,arts) in enumerate(pool):
         dual=[v for v in arts if v.is_dual]
         if not dual:
@@ -375,6 +376,7 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
             family=verified_family_ranking(engine,families,arts) if arts else None
         if family is None:
             continue
+        matched[i]=(family,arts)
         dual=[v for v in arts if v.is_dual]
         outcome=classify(i,row,[*dual,*[v for v in arts if not v.is_dual]])
         if outcome is None:
@@ -389,5 +391,53 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
                 outcome=classify(i,row,[*dual,*[v for v in retry if not v.is_dual]])
         if outcome=='shoot' or outcome=='charge' and dual:
             actions[i]=(family,outcome)
+    refine_charge_modes(engine,path,cfg,pool,actions,families,matched,end)
+
+
+def refine_charge_modes(engine,path,cfg,pool,actions,families,matched,end):
+    """Use first-refill evidence to fill or correct the earlier mode pass."""
+    from charge_refill import outcome as first_refill, obscured_outgoing, samples
+    for i,(row,arts) in enumerate(pool):
+        family,arts=matched.get(i,(actions[i][0] if i in actions else None,arts))
+        slot=row['portrait_slot']
+        ts=row.get('confirmation_video_seconds',row['video_seconds'])
+        # Don't decode a long window for every ordinary cast. A recent
+        # same-lane redraw or visible stacked disks justifies this retry.
+        prev=next((j for j in range(i-1,-1,-1)
+                   if pool[j][0]['portrait_slot']==slot),None)
+        recent_redraw=(prev in actions and actions[prev][1]=='charge' and
+                       ts-pool[prev][0]['video_seconds']<24.)
+        if family is None:
+            possible_dual=any(v.is_dual for v in arts)
+            if not (recent_redraw or possible_dual or len(arts)<2):
+                continue
+        # This replay pass rereads frames of an already verified payment;
+        # it never makes a cast from a card appearing or disappearing.
+        following=next((r.get('confirmation_video_seconds',r['video_seconds'])
+                        for r,_ in pool[i+1:] if r['portrait_slot']==slot),math.inf)
+        hi=min(ts+6.55,following-.035,end if end is not None else math.inf)
+        # The known family provides stable badge-free portraits. Prefer
+        # grounded poses, rather than trusting the location of a price disk.
+        lo=ts+.020
+        near=min(hi,ts+2.10)
+        trace=samples(engine,path,cfg,lo,near,24)
+        if family is None:
+            family,linked=obscured_outgoing(engine,trace,slot,cfg,families)
+            if family is None:
+                continue
+            arts=[*linked,*arts]
+        refs=[v.portraits[0] for v in families[family] if v.portraits][:3]
+        if not refs:
+            continue
+        allow_charge=any(v.is_dual for v in arts) or (recent_redraw and actions[prev][0]==family)
+        mode=first_refill(engine,trace,slot,cfg,refs,allow_charge)
+        if mode is None and hi-near>=.22:
+            trace.extend(samples(engine,path,cfg,near,hi,12))
+            mode=first_refill(engine,trace,slot,cfg,refs,allow_charge)
+        if mode:
+            actions[i]=(family,mode)
+        elif i not in actions:
+            row['visual_special_family']='charge'
+            row['mode_conflict']=True
     for i,(_,mode) in actions.items():
         pool[i][0].update(skill_mode=mode,mode_checked=True)

@@ -395,7 +395,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.46')
+        r.title('Blue Archive Timeline v1.0.47')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
