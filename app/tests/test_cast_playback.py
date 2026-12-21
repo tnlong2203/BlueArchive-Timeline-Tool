@@ -1,0 +1,177 @@
+"""Real-time cast preview checks: a local video and the normal Tk controls."""
+from pathlib import Path
+import gc
+import shutil
+import subprocess
+import tempfile
+import time
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+from blue_archive_timeline import Workbench, put_json
+from cast_playback import clip_bounds, playhead_caption, row_markers
+
+
+class PreviewBounds(unittest.TestCase):
+    def test_uses_row_video_time_not_battle_clock_and_clamps_start(self):
+        self.assertEqual(clip_bounds(600.25),(595.25,603.25))
+        self.assertEqual(clip_bounds(1.5),(0,4.5))
+        for invalid in (None,'1:10.000',True,-1,float('nan'),float('inf')):
+            self.assertIsNone(clip_bounds(invalid))
+
+
+    def test_label_advances_by_video_time_not_selected_row_or_battle_clock(self):
+        rows=[{'video_seconds':5.4,'battle_time':'00:00.200'},
+              {'video_seconds':.2,'battle_time':'00:09.000'},
+              {'video_seconds':.2}, {'video_seconds':None}]
+        markers=row_markers(rows)
+        self.assertEqual(playhead_caption(markers,0),'Before first cast · 0:00.000')
+        self.assertEqual(playhead_caption(markers,.4),'Rows 2, 3 · 0:00.400')
+        self.assertEqual(playhead_caption(markers,5.4),'Row 1 · 0:05.400')
+
+
+@unittest.skipUnless(shutil.which('ffmpeg'),'requires FFmpeg')
+class DesktopPlayback(unittest.TestCase):
+    def setUp(self):
+        gc.collect()
+        try:
+            self.root=tk.Tk()
+        except tk.TclError:
+            self.skipTest('requires a Windows desktop or an X display')
+        self.addCleanup(self.destroy_root)
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path=Path(temp.name)
+        self.app=Workbench(self.root,self.path/'appdata')
+        self.root.update()
+
+    def destroy_root(self):
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass  # The window-close test has already destroyed it.
+
+    def wait_for(self,predicate,seconds=4):
+        until=time.monotonic()+seconds
+        while time.monotonic()<until:
+            self.root.update()
+            if predicate():
+                return
+            time.sleep(.01)
+        self.fail('Timed out: '+self.app.notice.get())
+
+    def open_fixture(self,source):
+        a=self.app
+        folder=self.path/'history'
+        folder.mkdir()
+        colors=((10,128,80),(126,28,49))
+        rows=[]
+        for i,(t,color) in enumerate(zip((5.4,.2),colors)):
+            frame=f'cast-{i}.png'
+            Image.new('RGB',(96,54),color).save(folder/frame)
+            rows.append(dict(video_seconds=t,student='Fixture',battle_time='00:10.000',frame=frame,
+                             cost_before=3,track_cursor=False))
+        put_json(folder/'timeline.json',rows)
+        put_json(folder/'session.json',{
+            'source':str(source),'analysis_size':[96,54],'track_cursor':False})
+        a.open_session(folder)
+        self.root.update()
+        return folder,colors
+
+    def make_video(self):
+        video=self.path/'source.mp4'
+        subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i',
+                        'color=c=0x2950c0:s=96x54:r=20:d=1.2','-an',
+                        '-c:v','libx264','-threads','1','-pix_fmt','yuv420p',str(video)],check=True)
+        return video
+
+    def test_play_row_preroll_pause_resume_and_stop_on_selection_tab_and_escape(self):
+        a=self.app
+        folder,colors=self.open_fixture(self.make_video())
+        self.assertEqual(a.current(),0)
+        self.assertEqual(a.cast_preview_title.get(),'Cast frame')
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[0])
+        self.assertIsNone(a.cast_clip)  # Selecting/opening a row never auto-plays.
+        self.assertFalse(a.inspect_button.instate(['disabled']))
+        a.play_cast_button.invoke()
+        self.assertEqual(a.cast_preview_title.get(),'Row 2 · 0:00.400')
+        self.wait_for(lambda:a.cast_clip_position is not None)
+        self.assertAlmostEqual(a.cast_clip_position,.4,delta=.15)
+        self.assertEqual(a.current(),0)
+        self.assertIn('Row 2 · ',a.cast_preview_title.get())
+        self.assertGreater(a.evidence.original.getpixel((0,0))[2],170)
+        self.assertEqual(a.evidence_image.getpixel((0,0)),colors[0])
+        first=a.cast_clip
+        a.play_cast_button.invoke()
+        self.assertTrue(first.cancelled.is_set())
+        self.assertEqual(a.play_cast_button.cget('text'),'Resume preview')
+        paused=a.cast_clip_next
+        a.play_cast_button.invoke()
+        self.assertIsNotNone(a.cast_clip)
+        self.assertEqual(a.cast_clip_next,paused)
+        a.table.selection_set('1')
+        self.root.update()
+        self.assertIsNone(a.cast_clip)
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[1])
+        self.assertEqual(a.cast_preview_title.get(),'Cast frame')
+        self.assertEqual(a.play_cast_button.cget('text'),'Play preview')
+        a.play_cast_button.invoke()
+        self.assertEqual(a.cast_preview_title.get(),'Before first cast · 0:00.000')
+        self.wait_for(lambda:a.cast_clip_position is not None and a.cast_clip_position>=.2)
+        self.assertIn('Row 2 · 0:00.',a.cast_preview_title.get())
+        self.assertEqual(a.current(),1)
+        a.tabs.select(a.input)
+        self.wait_for(lambda:a.cast_clip is None)
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[1])
+        self.assertEqual(a.play_cast_button.cget('text'),'Play preview')
+        a.tabs.select(a.review)
+        self.root.update()
+        self.assertIsNone(a.cast_clip)
+        a.play_cast_button.invoke()
+        self.wait_for(lambda:a.cast_clip_position is not None)
+        self.assertEqual(a.cancel_cast_preview(),'break')
+        self.assertIsNone(a.cast_clip)
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[1])
+        self.assertFalse((folder/'timeline-edited.json').exists())
+
+    def test_end_and_replay_restore_still_without_changing_selection(self):
+        a=self.app
+        _,colors=self.open_fixture(self.make_video())
+        a.table.selection_set('1')
+        self.root.update()
+        a.play_cast_button.invoke()
+        self.wait_for(lambda:a.cast_clip is None)
+        self.assertIn('Preview finished',a.notice.get())
+        self.assertEqual(a.current(),1)
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[1])
+        self.assertFalse(a.inspect_button.instate(['disabled']))
+        a.play_cast_button.invoke()
+        self.assertIsNotNone(a.cast_clip)
+        self.assertEqual(a.cast_clip_next,0)
+        a.cancel_cast_preview()
+
+    def test_closing_window_cancels_active_decoder(self):
+        a=self.app
+        self.open_fixture(self.make_video())
+        a.play_cast_button.invoke()
+        self.wait_for(lambda:a.cast_clip_position is not None)
+        worker=a.cast_clip
+        a.close()
+        self.assertTrue(worker.cancelled.is_set())
+        self.assertIsNone(a.cast_clip)
+        worker._thread.join(timeout=2)
+        self.assertFalse(worker._thread.is_alive())
+
+    def test_missing_remote_source_keeps_saved_image_and_does_not_import(self):
+        a=self.app
+        _,colors=self.open_fixture('https://example.invalid/source')
+        with patch('blue_archive_timeline.engine.resolve_video') as resolve:
+            a.play_cast_button.invoke()
+        resolve.assert_not_called()
+        self.assertIsNone(a.cast_clip)
+        self.assertEqual(a.evidence.original.getpixel((0,0)),colors[0])
+        self.assertIn('Link a local copy',a.notice.get())
+        self.assertFalse(a.inspect_button.instate(['disabled']))

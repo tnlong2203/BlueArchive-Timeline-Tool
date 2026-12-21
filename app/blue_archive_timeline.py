@@ -33,6 +33,7 @@ import card_labels
 import special_card_labels
 import auto_calibrate
 import scan_timing
+import cast_playback
 
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
@@ -354,7 +355,6 @@ class Workbench:
         self.end=tk.StringVar(value=self.settings.get('end',''))
         self.track_cursor=tk.BooleanVar(value=self.settings.get('track_cursor',True))
         self.session_tracks_cursor=True
-        self.compare_scans=tk.BooleanVar(value=False)
         self.scan_summary=tk.StringVar(value='')
         self.scan_progress_caption=None
         self.at=tk.StringVar(value='0:00')
@@ -382,6 +382,15 @@ class Workbench:
         self.cursor_return=None
         self.evidence_image=None
         self.frame_viewer=None
+        self.cast_clip=None
+        self.cast_clip_timer=None
+        self.cast_clip_end=None
+        self.cast_clip_next=None
+        self.cast_clip_position=None
+        self.cast_clip_still=None
+        self.cast_clip_markers=((),())
+        self.cast_clip_overlay=()
+        self.cast_clip_deadline=None
         self.row_check_window=None
         self.review_links={}
         self.naming=None
@@ -399,7 +408,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.49')
+        r.title('Blue Archive Timeline v1.0.50')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -488,6 +497,8 @@ class Workbench:
         self.build_input()
         self.build_calibration()
         self.build_review()
+        self.tabs.bind('<<NotebookTabChanged>>',self.cast_preview_tab_changed,add='+')
+        self.root.bind('<Escape>',self.cancel_cast_preview,add='+')
         foot=ttk.Frame(outer)
         foot.pack(side='bottom',before=self.tabs,fill='x',pady=(8,0))
         self.progress=ttk.Progressbar(foot,mode='indeterminate',length=140)
@@ -519,8 +530,6 @@ class Workbench:
         self.stop.state(['disabled'])
         self.track_control=ttk.Checkbutton(actions,text='Track cursor',variable=self.track_cursor)
         self.track_control.pack(side='left',padx=(16,0))
-        self.compare_control=ttk.Checkbutton(actions,text='Compare old vs new (2 scans)',variable=self.compare_scans)
-        self.compare_control.pack(side='left',padx=(16,0))
         status=ttk.Frame(f);status.grid(row=7,column=0,sticky='ew',pady=(0,6))
         self.log_toggle=self.button(status,'Show analysis log',lambda:self.set_log_visible(not self.log_visible))
         self.log_toggle.pack(side='left')
@@ -660,10 +669,14 @@ class Workbench:
         self.table.bind('<<TreeviewSelect>>',lambda e:self.sync_review())
         side=ttk.Frame(f);side.grid(row=1,column=1,sticky='nsew');side.columnconfigure(1,weight=1);side.rowconfigure(1,weight=1,minsize=70)
         preview_head=ttk.Frame(side);preview_head.grid(row=0,column=0,columnspan=2,sticky='ew')
-        ttk.Label(preview_head,text='Cast frame',style='Section.TLabel').pack(side='left')
+        self.cast_preview_title=tk.StringVar(value='Cast frame')
+        ttk.Label(preview_head,textvariable=self.cast_preview_title,style='Section.TLabel').pack(side='left')
         self.inspect_button=ttk.Button(preview_head,text='Inspect frames…',command=self.open_frame_viewer,
                                        style='Compact.TButton')
         self.inspect_button.pack(side='right')
+        self.play_cast_button=ttk.Button(preview_head,text='Play preview',command=self.toggle_cast_preview,
+                                         style='Compact.TButton')
+        self.play_cast_button.pack(side='right',padx=(0,5))
         self.evidence=ImageCanvas(side,width=420,height=240)
         self.evidence.grid(row=1,column=0,columnspan=2,sticky='nsew',pady=(6,8))
         self.evidence.bind('<Button-1>',self.open_frame_viewer)
@@ -749,7 +762,10 @@ class Workbench:
         state(self.next_issue,has_rows and any(needs_review(r) for r in self.rows))
         state(self.open_session_button,not self.busy)
         state(self.settings_button,not self.busy)
-        state(self.compare_control,not self.busy)
+        i=self.current()
+        timed=(i is not None and i<len(self.rows)
+               and cast_playback.clip_bounds(self.rows[i].get('video_seconds')) is not None)
+        state(self.play_cast_button,self.cast_clip is not None or (timed and not self.busy))
 
     def editor_snapshot(self):
         return tuple(v.get() for v in self.review_vars.values())+(self.timing_flag.get(),)
@@ -834,6 +850,7 @@ class Workbench:
 
     def on_destroy(self,event):
         if event.widget is self.root:
+            self.halt_cast_decoder()
             self.root.after_cancel(self.poll_id)
             self.cfg['skills'].clear()
             self.portrait_source=None
@@ -976,72 +993,40 @@ class Workbench:
             job=ScanProcess()
             stage=out.parent/('.incomplete-'+uuid4().hex[:8])
             scratch=stage/'scratch'
-            compare=self.compare_scans.get()
-            worker=engine.worker_python()
-            command=[worker,'-u',str(BASE/'timeline.py'),'--config',str(snapshot),'analyze']
-            bounds=['--start',str(a),'--defer-table']
+            cmd=[engine.worker_python(),'-u',str(BASE/'timeline.py'),'--config',str(snapshot),
+                 'analyze',src,'--out',str(stage),'--start',str(a),'--defer-table']
             if b is not None:
-                bounds.extend(['--end',str(b)])
-
-            def emit(name,data):
-                self.message_queue.put((name,data))
-
-            def analyze(path,destination,caption,legacy=False):
-                cmd=[*command,path,'--out',str(destination),*bounds]
-                if legacy:
-                    cmd.append('--legacy-cast-matching')
-                emit('log',f'{caption}: starting analysis.')
-                emit('scan_progress',(caption,'Scanning frames',None))
-                started=time.perf_counter()
-
-                def log(msg):
-                    nonlocal started
-                    if msg.startswith('Analyzing only '):
-                        # Download and startup of the analyzer are not part of the scan.
-                        started=time.perf_counter()
-                    if msg=='SCAN_PHASE checking':
-                        emit('scan_progress',(caption,'Checking casts',None))
-                    elif msg.startswith('SCAN_PROGRESS ') and msg[14:].isdigit():
-                        value=min(100,max(0,int(msg[14:])))
-                        phase='Scan complete' if value==100 else 'Scanning frames'
-                        emit('scan_progress',(caption,phase,value))
-                    else:
-                        emit('log',msg)
-
-                job.run(cmd,log,{key:str(scratch) for key in ('TMPDIR','TEMP','TMP')})
-                seconds=round(time.perf_counter()-started,3)
-                rows=read_json(destination/'timeline.json')
-                return {'seconds':seconds,'casts':len(rows)}
+                cmd.extend(['--end',str(b)])
 
             def work():
                 try:
                     job.check()
                     scratch.mkdir(parents=True)
-                    timing={}
-                    path=src
-                    if compare and src.startswith(('http://','https://')):
-                        # Fetch once and reuse identical bytes, without counting download in either run.
-                        emit('scan_progress',('Comparison','Downloading video once',None))
-                        input_file=scratch/'input.json'
-                        code=(
-                            'import json, sys; from pathlib import Path; '
-                            'sys.path.insert(0, sys.argv[1]); '
-                            'from timeline import resolve_video; '
-                            'Path(sys.argv[4]).write_text(json.dumps(resolve_video(sys.argv[2], sys.argv[3])),'
-                            'encoding="utf-8")'
-                        )
-                        job.run([worker,'-u','-c',code,str(BASE),src,str(scratch),str(input_file)],
-                                lambda msg:emit('log',msg))
-                        path=read_json(input_file)
-                    if compare:
-                        old=scratch/'old'
-                        timing['old']=analyze(path,old,'Old (1 of 2)',legacy=True)
-                        job.check()
-                        shutil.rmtree(old)
-                    timing['new']=analyze(path,stage,'New (2 of 2)' if compare else 'Analysis')
+                    started=time.perf_counter()
+
+                    def emit_progress(phase,value=None):
+                        self.message_queue.put(('scan_progress',('Analysis',phase,value)))
+
+                    def log(msg):
+                        nonlocal started
+                        if msg.startswith('Analyzing only '):
+                            # Do not count downloading the video or starting Python.
+                            started=time.perf_counter()
+                            emit_progress('Scanning frames')
+                        if msg=='SCAN_PHASE checking':
+                            emit_progress('Checking casts')
+                        elif msg.startswith('SCAN_PROGRESS ') and msg[14:].isdigit():
+                            value=min(100,max(0,int(msg[14:])))
+                            emit_progress('Scan complete' if value==100 else 'Scanning frames',value)
+                        else:
+                            self.message_queue.put(('log',msg))
+
+                    job.run(cmd,log,{key:str(scratch) for key in ('TMPDIR','TEMP','TMP')})
+                    seconds=round(time.perf_counter()-started,3)
+                    rows=read_json(stage/'timeline.json')
                     job.check()
                     shutil.rmtree(scratch)
-                    put_json(stage/'session.json',{**meta,'analysis_timing':timing})
+                    put_json(stage/'session.json',{**meta,'analysis_timing':{'new':{'seconds':seconds,'casts':len(rows)}}})
                     return job.commit(lambda:stage.rename(out))
                 finally:
                     snapshot.unlink(missing_ok=True)
@@ -1062,8 +1047,7 @@ class Workbench:
 
             label=engine.display_time(a)+' to '+(engine.display_time(b) if b is not None else 'end')
             self.scan_summary.set('')
-            verb='Comparing old vs new for ' if compare else 'Analyzing '
-            self.background(verb+label+'…',work,done,cancel_job=job)
+            self.background('Analyzing '+label+'…',work,done,cancel_job=job)
         self.safe(start_scan)
 
     def load_frame(self,raw):
@@ -1347,6 +1331,7 @@ class Workbench:
         if not isinstance(data,list) or any(not isinstance(r,dict) for r in data):
             raise ValueError('This folder does not contain a readable timeline session.')
         info=read_json(folder/'session.json') if (folder/'session.json').exists() else {}
+        self.stop_cast_preview(restore=False)
         self.scan_summary.set(scan_timing.summary(info.get('analysis_timing')))
         self.run_size=tuple(info.get('resolution',self.cfg['output_size']))
         self.session_tracks_cursor=info.get('track_cursor',True)
@@ -1497,6 +1482,7 @@ class Workbench:
         return int(s[0]) if s else None
 
     def sync_review(self):
+        self.stop_cast_preview(restore=False)
         i=self.current()
         has_row=i is not None and i<len(self.rows)
         self.remove_button.state(['!disabled' if has_row else 'disabled'])
@@ -1609,12 +1595,105 @@ class Workbench:
         self.evidence.configure(cursor='hand2' if img is not None else '')
         self.evidence.set(img)
 
+    def halt_cast_decoder(self):
+        if self.cast_clip_timer is not None:
+            self.root.after_cancel(self.cast_clip_timer)
+            self.cast_clip_timer=None
+        if self.cast_clip is not None:
+            self.cast_clip.stop()
+            self.cast_clip=None
+
+    def stop_cast_preview(self,restore=True):
+        self.halt_cast_decoder()
+        if self.cast_clip_end is not None and restore:
+            self.evidence.set(self.cast_clip_still,self.cast_clip_overlay)
+        self.cast_clip_end=self.cast_clip_next=self.cast_clip_position=self.cast_clip_deadline=None
+        self.cast_clip_still=None
+        self.cast_clip_markers=((),())
+        self.cast_clip_overlay=()
+        self.cast_preview_title.set('Cast frame')
+        self.play_cast_button.configure(text='Play preview')
+
+    def cast_preview_tab_changed(self,event=None):
+        if self.tabs.select()!=str(self.review):
+            self.stop_cast_preview()
+
+    def cancel_cast_preview(self,event=None):
+        if self.cast_clip_end is not None and self.tabs.select()==str(self.review):
+            self.stop_cast_preview()
+            self.notice.set('Preview stopped. Showing the saved cast frame.')
+            return 'break'
+
+    def toggle_cast_preview(self):
+        if self.cast_clip is not None:
+            self.halt_cast_decoder()
+            self.cast_clip_deadline=None
+            self.play_cast_button.configure(text='Resume preview')
+            self.notice.set('Preview paused. Press Resume preview to continue.')
+            return
+        i=self.current()
+        if self.busy or i is None or i>=len(self.rows) or self.tabs.select()!=str(self.review):
+            return
+        bounds=cast_playback.clip_bounds(self.rows[i].get('video_seconds'))
+        if bounds is None:
+            return
+        path=getattr(self,'session_review_video',None)
+        if not path or not Path(path).is_file():
+            self.stop_cast_preview()
+            self.notice.set('Preview needs the original video. Link a local copy in Inspect frames.')
+            return
+        if self.cast_clip_end is None:
+            self.cast_clip_next,self.cast_clip_end=bounds
+            self.cast_clip_markers=cast_playback.row_markers(self.rows)
+            self.cast_clip_still=self.evidence_image
+            self.cast_clip_overlay=tuple(self.evidence.overlays)
+        if self.cast_clip_next>=self.cast_clip_end:
+            self.stop_cast_preview()
+            return
+        cfg={**self.session_frame_cfg,'ffmpeg':self.cfg['ffmpeg']}
+        player=self.cast_clip=cast_playback.LocalClip(path,cfg,self.cast_clip_next,self.cast_clip_end)
+        self.play_cast_button.configure(text='Pause preview')
+        self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,self.cast_clip_next))
+        self.notice.set('Preview (muted) · '+engine.display_time(self.cast_clip_next)+' to '
+                        +engine.display_time(self.cast_clip_end))
+        self.cast_clip_deadline=time.perf_counter()+12
+        player.start()
+        self.cast_clip_timer=self.root.after(20,lambda:self.poll_cast_preview(player))
+
+    def poll_cast_preview(self,player):
+        # Ignore a result from a canceled, paused, or replaced player.
+        if player is not self.cast_clip:
+            return
+        self.cast_clip_timer=None
+        try:
+            kind,at,value=player.frames.get_nowait()
+        except queue.Empty:
+            if time.perf_counter()>self.cast_clip_deadline:
+                self.stop_cast_preview()
+                self.notice.set('Preview timed out. The saved cast frame is still available.')
+            else:
+                self.cast_clip_timer=self.root.after(20,lambda:self.poll_cast_preview(player))
+            return
+        if kind!='frame':
+            self.stop_cast_preview()
+            self.notice.set(value if kind=='error' else 'Preview finished. Press Play preview to replay.')
+            return
+        started=time.perf_counter()
+        self.cast_clip_position=at
+        self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,at))
+        self.cast_clip_next=at+1/cast_playback.FPS
+        self.cast_clip_deadline=started+12
+        self.evidence.set(value)
+        delay=max(1,round(1000/cast_playback.FPS-1000*(time.perf_counter()-started)))
+        self.cast_clip_timer=self.root.after(delay,lambda:self.poll_cast_preview(player))
+
     def open_frame_viewer(self,event=None):
         i=self.current()
         if i is None or self.evidence_image is None or i>=len(self.rows):
             return
         if event is not None and self.evidence.source_point((event.x,event.y)) is None:
             return
+        self.stop_cast_preview()
         if self.frame_viewer is None:
             self.frame_viewer=CastFrameViewer(self)
         self.frame_viewer.follow(self.rows[i])

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.50
+
+- Remove the comparison checkbox. Analyze runs once and still shows progress and elapsed time.
+- Play a selected cast inline, starting five seconds earlier. The preview shows the row reached by the video timer, and still supports frame-by-frame inspection.
+
 ## v1.0.49
 
 - Use confirmed cost-bar drops and recent card prices to resolve an unreadable cast slot or infer the count of a combined spend. Leave unknown names and order for review.
