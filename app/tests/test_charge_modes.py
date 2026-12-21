@@ -34,3 +34,33 @@ class ChargeModeTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+class ChargeFamilyTests(unittest.TestCase):
+    def test_different_badge_position_can_use_portrait_of_verified_family(self):
+        from types import SimpleNamespace
+        from charge_modes import Art, verified_family_ranking
+        engine=SimpleNamespace(aligned_gray_score=lambda a,b:.98 if a==b else .40)
+        known=[[Art('upper',True,('same art',))]]
+        shoot=[Art('lower',False,('same art',))]
+        self.assertEqual(verified_family_ranking(engine,known,shoot),0)
+        self.assertIsNone(verified_family_ranking(engine,known,[Art('lower',False,('other art',))]))
+        self.assertIsNone(verified_family_ranking(engine,[*known,*known],shoot))
+
+    def test_replacement_needs_empty_and_several_clear_views(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from charge_modes import Art, confirmed_replacement
+        engine=SimpleNamespace(
+            aligned_gray_score=lambda a,b:1. if a==b else .4,
+            resume_control_level=lambda card:60 if card=='pause' else 150,
+            card_views=lambda card,*_:(card,),
+            card_preview=lambda card,*_:card,
+            empty_wordmark=lambda card:card=='empty',
+            icon_feature=lambda card:(None,None,card))
+        art=[Art('price',True,('aris',))]
+        frames=list(zip((0,.12,.26,.43,.55,.69),('aris','empty','pause','other','other','other')))
+        with patch('card_labels.portrait_occluded',return_value=False), \
+             patch('card_labels.has_portrait',return_value=True):
+            self.assertEqual(confirmed_replacement(engine,art,frames,None),'shoot')
+            self.assertIsNone(confirmed_replacement(engine,art,[v for v in frames if v[1]!='empty'],None))
+            self.assertIsNone(confirmed_replacement(engine,art,[(s,'aris' if a=='other' else a) for s,a in frames],None))

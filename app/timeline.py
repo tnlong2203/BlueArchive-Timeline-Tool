@@ -2644,6 +2644,8 @@ def _analyze(source,cfg,out,start,end,defer_table):
                 record(candidate,event,prior_ts)
             recover_overlap(sys.modules[__name__],path,zero_seeds.results,rows,redraw.results,
                             cfg,out,start,end,tesseract,students,cursor)
+            from held_payment import recover as recover_held_payments
+            recover_held_payments(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end,stance.holds)
             ordered=sorted(rows,key=lambda r:r['video_seconds'])
             # The retries do not feed back into cast, copy, or payment detection.
             from field_retry import retry_missing_fields

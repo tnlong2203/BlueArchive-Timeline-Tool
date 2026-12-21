@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.45
+
+- Recover fast, confirmed paid casts when a pause or card overlay interrupts the cost reading.
+- Match Charge/Shoot portraits independently of badge position and check the returning slot across a pause.
+
 ## v1.0.44
 
 - Keep the Windows launcher at the top level and application files in `app/`.

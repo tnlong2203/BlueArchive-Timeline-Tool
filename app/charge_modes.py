@@ -93,6 +93,28 @@ def mode_label(row):
 class Art:
     gray: object
     is_dual: bool
+    portraits: tuple = ()
+
+
+def artwork(engine, im, roi, raised, located):
+    # Price badges can anchor to the lower ring in one pose and the upper
+    # ring in another. Keep an independent, badge-free portrait comparison
+    # for matching an already verified Charge family.
+    return Art(_anchored_feature(engine,im,located),located[1],
+               tuple(engine.icon_feature(v)[2] for v in engine.card_views(im,roi,raised)[:3]))
+
+
+def verified_family_ranking(engine, families, arts):
+    anchored=sorted(((max(_feature_score(engine,x.gray,y.gray) for x in refs for y in arts),j)
+                     for j,refs in enumerate(families)),reverse=True)
+    if anchored[0][0]>=.89 and (len(anchored)==1 or anchored[0][0]-anchored[1][0]>=.05):
+        return anchored[0][1]
+    ranks=sorted(((max((_feature_score(engine,a,b) for x in refs for y in arts
+                       for a in x.portraits for b in y.portraits),default=0.),j)
+                  for j,refs in enumerate(families)),reverse=True)
+    if ranks[0][0]>=.96 and (len(ranks)==1 or ranks[0][0]-ranks[1][0]>=.055):
+        return ranks[0][1]
+    return None
 
 
 def _anchored_feature(engine,image,located):
@@ -152,7 +174,7 @@ def _source_views(engine,row, folder,cfg):
         located=locate_badge(im,badge,roi,raised,expand=True)
         if not located:
             continue
-        art.append(Art(_anchored_feature(engine,im,located),located[1]))
+        art.append(artwork(engine,im,roi,raised,located))
         if len(art)>=9:
             break
     return art
@@ -189,17 +211,19 @@ def classify_departure(engine, art, sampled, roi, dual=None, badge=None):
         return None
     if dual is None:
         dual=any(a.is_dual for a in art)
-    scores=[]; empties=[]; times=[]
+    scores=[]; times=[]
     from card_labels import portrait_occluded, portrait_quality
-    for at,im in sampled:
+    live=[engine.resume_control_level(im)>=91 for _,im in sampled]
+    empty_tokens=[engine.empty_wordmark(engine.card_preview(im,roi,False)) for _,im in sampled]
+    known_live=[t for (t,_),light,empty in zip(sampled,live,empty_tokens) if light and empty]
+    empties=[]
+    for (at,im),light,empty in zip(sampled,live,empty_tokens):
         times.append(at-sampled[0][0])
-        # A pause dims the whole hand but creates no departure. Ignore it
-        # when the prompt remains on screen; continue after the clock resumes.
-        if engine.resume_control_level(im)<91:
-            scores.append(None); empties.append(False); continue
-        empty=engine.empty_wordmark(engine.card_preview(im,roi,False))
-        empties.append(empty)
-        if empty:
+        # A visible EMPTY can persist through a pause. Accept its dark
+        # continuation only from the same slot next to a verified live EMPTY.
+        # Dark/obscured artwork is never a replacement or a redraw.
+        empties.append(empty and (light or any(abs(t-at)<=.20 for t in known_live)))
+        if not light or empty:
             scores.append(None); continue
         view=engine.card_views(im,roi,False)[0]
         if portrait_occluded(view) or portrait_quality(view)<18:
@@ -209,6 +233,39 @@ def classify_departure(engine, art, sampled, roi, dual=None, badge=None):
         scores.append(max(_feature_score(engine,a.gray,f) for a in art[:5]))
     return decide_transition(scores,empties,dual,times)
 
+
+def confirmed_replacement(engine, art, sampled, roi):
+    """Resolve a paid Shoot when a pause interrupts the EMPTY animation."""
+    from card_labels import has_portrait, portrait_occluded
+    refs=[p for a in art for p in a.portraits]
+    if not refs:
+        return None
+    empty_at=None
+    consistent=[]
+    for at,im in sampled:
+        if engine.resume_control_level(im)<105:
+            continue
+        view=engine.card_views(im,roi,False)[0]
+        preview=engine.card_preview(im,roi,False)
+        if engine.empty_wordmark(preview):
+            empty_at=at
+            consistent=[]
+            continue
+        if empty_at is None or not .025<=at-empty_at<=1.8 or portrait_occluded(view) or not has_portrait(preview,(view,)):
+            continue
+        face=engine.icon_feature(view)[2]
+        level=max(_feature_score(engine,face,ref) for ref in refs)
+        if level>=.88:
+            # A genuine redraw takes precedence over any later replacement.
+            return None
+        if level>.81:
+            continue
+        if consistent and _feature_score(engine,consistent[-1][1],face)<.90:
+            consistent=[]
+        consistent.append((at,face))
+        if len(consistent)>=3 and consistent[-1][0]-consistent[0][0]>=.12:
+            return 'shoot'
+    return None
 
 def _read_pre_art(engine,path,row,slot,cfg,start):
     at=row['video_seconds']
@@ -232,7 +289,7 @@ def _read_pre_art(engine,path,row,slot,cfg,start):
             continue
         got=locate_badge(im,badge,roi,raised,expand=True)
         if got:
-            art.append(Art(_anchored_feature(engine,im,got),got[1]))
+            art.append(artwork(engine,im,roi,raised,got))
     return art
 
 
@@ -276,7 +333,7 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
         # that same slot or at the selected analysis boundary.
         if found is None and sum(engine.resume_control_level(im)<91 for im in images)>=3:
             late_hi=min(ts+6.55,after-.07,end if end is not None else math.inf)
-            late_rate=9
+            late_rate=max(15, min(30, cfg["sample_fps"]))
             if late_hi-hi>=.45:
                 try:
                     extra=engine.review_frames(path,{**cfg,'sample_fps':late_rate},hi,
@@ -285,6 +342,8 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
                     extra=[]
                 sampled.extend(zip((hi+j/late_rate for j in range(len(extra))),extra))
                 found=classify_departure(engine,art,sampled,cfg['portrait_rois'][slot],dual=dual,badge=cfg['badge_rois'][slot])
+                if found is None:
+                    found=confirmed_replacement(engine,art,sampled,cfg['portrait_rois'][slot])
         sample_outcomes[i]=found
         return found
     families=[]
@@ -306,25 +365,23 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
     for i,(row,arts) in enumerate(pool):
         if i in actions:
             continue
-        if len(arts)<2:
+        tried_earlier=len(arts)<2
+        if tried_earlier:
             arts=[*arts,*_read_pre_art(engine,path,row,row['portrait_slot'],cfg,start)]
-        if not arts:
+        family=verified_family_ranking(engine,families,arts) if arts else None
+        if family is None and not tried_earlier:
+            tried_earlier=True
+            arts=[*arts,*_read_pre_art(engine,path,row,row['portrait_slot'],cfg,start)]
+            family=verified_family_ranking(engine,families,arts) if arts else None
+        if family is None:
             continue
-        ranks=sorted(((max(_feature_score(engine,x.gray,y.gray) for x in refs for y in arts),j)
-                      for j,refs in enumerate(families)),reverse=True)
-        if ranks[0][0]<.89 or (len(ranks)>1 and ranks[0][0]-ranks[1][0]<.05):
-            continue
-        family=ranks[0][1]
         dual=[v for v in arts if v.is_dual]
         outcome=classify(i,row,[*dual,*[v for v in arts if not v.is_dual]])
-        if outcome is None and row.get('debt_after') is not None:
-            # A borrowed-cost HUD can register a real payment slightly
-            # after the card starts fading. Retry with earlier art in the
-            # *same* confirmed lane, only when it matches the learned family.
-            earlier=_read_pre_art(engine,path,row,row['portrait_slot'],cfg,start)
-            matching=[v for v in earlier
-                      if max(_feature_score(engine,x.gray,v.gray)
-                             for x in families[family])>=.86]
+        if outcome is None:
+            # Retry the same verified lane with earlier art. The last frame
+            # can be dimmed or shifted as the card starts to fade.
+            earlier=arts if tried_earlier else _read_pre_art(engine,path,row,row['portrait_slot'],cfg,start)
+            matching=[v for v in earlier if verified_family_ranking(engine,[families[family]],[v]) is not None]
             if len(matching)>=2:
                 retry=[*matching,*arts]
                 dual=[v for v in retry if v.is_dual]
