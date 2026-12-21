@@ -35,6 +35,7 @@ import auto_calibrate
 import scan_timing
 import cast_playback
 
+APP_VERSION = '1.0.54'
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
 DEMO = BASE / 'demo'
@@ -415,7 +416,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.53')
+        r.title('Blue Archive Timeline v'+APP_VERSION)
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -1017,7 +1018,7 @@ class Workbench:
             stem=''.join(c if c.isalnum() or c in '-_ ' else '_' for c in stem)[:42].strip() or 'video'
             out=(base/(stem+' '+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid4().hex[:4])).resolve()
             cfg={**self.cfg,'track_cursor':self.track_cursor.get()}
-            meta={'source':src,'resolution':cfg['output_size'],'start':a,'end':b,
+            meta={'app_version':APP_VERSION,'source':src,'resolution':cfg['output_size'],'start':a,'end':b,
                   'sample_fps':cfg['sample_fps'],'viewport':cfg['viewport'],'analysis_size':cfg['analysis_size'],
                   'hud_profile':{key:cfg[key] for key in ('timer_roi','badge_rois')},
                   'portrait_rois':cfg['portrait_rois'],'label_before_table':True,'track_cursor':cfg['track_cursor'],

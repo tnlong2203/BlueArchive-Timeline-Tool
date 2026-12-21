@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.54
+
+- Compare each close payment with the matching card price and two independent cost-bar readings. Two confirmed payments can stay separate when one price or clock read fails.
+- Verify a split cast’s Charge/Shoot mode from clear earlier card art and its first refill, even in a short scan.
+- Record the app version in new saved scan sessions.
+
 ## v1.0.53
 
 - Click or drag the Timeline seek bar to jump anywhere in the analyzed range, during playback or while paused.

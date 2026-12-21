@@ -293,6 +293,56 @@ def _read_pre_art(engine,path,row,slot,cfg,start):
     return art
 
 
+def isolated_split_mode(engine,path,row,cfg,out,start,end):
+    """A short scan can verify a dual-price card without a prior Charge row."""
+    from card_labels import portrait_occluded, portrait_quality
+    from charge_refill import outcome, samples
+
+    if not row.get('split_payment') or row.get('skill_mode'):
+        return
+    slot=row['portrait_slot']
+    roi=cfg['portrait_rois'][slot]
+    badge=cfg['badge_rois'][slot]
+    at=row['video_seconds']
+    lo=max(start,at-2.05)
+    hi=min(at+6.55,end)
+    if at-lo<.2 or hi-at<.6:
+        return
+    early=[]
+    for t,im in samples(engine,path,cfg,lo,at-.055,20):
+        if engine.resume_control_level(im)<104:
+            continue
+        disk=locate_badge(im,badge,roi,False,expand=True)
+        view=engine.card_views(im,roi,False)[0]
+        if disk and disk[1] and not portrait_occluded(view) and portrait_quality(view)>=18:
+            early.append((t,im,artwork(engine,im,roi,False,disk),portrait_quality(view)))
+    if len(early)<2:
+        return
+    # The face must be seen on the outgoing animation before the first
+    # EMPTY; an unrelated earlier dual card must not set the action type.
+    trace=samples(engine,path,cfg,at+.020,hi,20)
+    live=[]
+    for t,im in trace:
+        if engine.empty_wordmark(engine.card_preview(im,roi,False)):
+            break
+        view=engine.card_views(im,roi,False)[0]
+        if engine.resume_control_level(im)>=104 and not portrait_occluded(view) and portrait_quality(view)>=18:
+            live.append(engine.icon_feature(view)[2])
+    linked=[item for item in early
+            if item[2].portraits and sum(engine.aligned_gray_score(f,item[2].portraits[0])>=.92 for f in live)>=2]
+    if len(linked)<2 or linked[-1][0]-linked[0][0]<.045:
+        return
+    refs=[item[2].portraits[0] for item in linked]
+    mode=outcome(engine,trace,slot,cfg,refs,allow_charge=True)
+    if not mode:
+        return
+    t,im,_,_=max(linked,key=lambda item:item[3])
+    name=row['portrait_frame'].replace('_card.jpg','_clear_card.jpg')
+    im.save(out/name,quality=93)
+    row.update(skill_mode=mode,mode_checked=True,portrait_frame=name)
+    row['portrait_evidence'].append({'frame':name,'offset':round((t-at)*cfg['sample_fps']),'raised':False})
+
+
 def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
     """Annotate confirmed paid events, without touching unrelated rows."""
     # First pass finds the stacked badge on recorded pre-cast evidence.
@@ -305,7 +355,16 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
                 or row.get('_stance_card_seen') or str(row.get('skill_mode') or '').startswith('stance_')):
             continue
         pool.append((row,_source_views(engine,row,out,cfg)))
+    def isolated_splits():
+        for i,(row,_) in enumerate(pool):
+            if not row.get('split_payment'):
+                continue
+            following=next((r['video_seconds'] for r,_ in pool[i+1:]
+                            if r['portrait_slot']==row['portrait_slot']),math.inf)
+            isolated_split_mode(engine,path,row,cfg,out,start,
+                                min(end if end is not None else math.inf,following-.035))
     if not any(any(v.is_dual for v in arts) for _,arts in pool):
+        isolated_splits()
         return
     # Validate dual-price families with a paid departure and same-slot
     # reappearance. A single ring can only Shoot once its family is known.
@@ -362,6 +421,7 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
                 families.append(dual[:4])
             actions[i]=(found,'charge')
     if not families:
+        isolated_splits()
         return
     for i,(row,arts) in enumerate(pool):
         if i in actions:

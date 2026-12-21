@@ -3,6 +3,7 @@ from statistics import median
 from collections import Counter
 
 from charge_modes import locate_badge
+from cost_debt import has_minus_sign, warm_badge
 from stance_cards import balance, evidence, price_match, saves
 
 
@@ -120,6 +121,61 @@ def stable_meter_geometry(e,cfg,samples,pair):
     return True
 
 
+def live_bar_pair(e,cfg,strip,at):
+    """Look at the blue fill even if the number badge is obscured."""
+    samples=[]
+    for t,im in strip:
+        badge=cfg['cost_digit_roi']
+        live=e.resume_control_level(im)>=104 and not warm_badge(im,badge) and not has_minus_sign(im,badge)
+        edge=e.meter_front(im,cfg,110) if live else None
+        relaxed=e.meter_front(im,cfg,96) if edge is not None else None
+        if relaxed is None or abs(edge-relaxed)>.22:
+            edge=None
+        samples.append((t,im,edge))
+    return samples,read_pair(samples,at)
+
+
+def agree_independent_steps(edge,segments,readings,digits=(None,None,None)):
+    """Compare each payment separately; text OCR is not the only meter."""
+    prices=tuple(round(n) for n in edge)
+    if not all(1<=price<=11 and abs(a-price)<=.34 and abs(b-price)<=.38
+               and abs(a-b)<=.37 for price,a,b in zip(prices,edge,segments)):
+        return None
+    # A card badge can show two prices, and even repeated OCR can be wrong.
+    # Use every compatible value first. If one read conflicts (or both are
+    # missing), preserve the two proven spends rather than merging them.
+    direct=[price in options for price,options in zip(prices,readings)]
+    a,b,c=digits
+    digits_agree=None not in digits and (a-b,b-c)==prices
+    if not any(direct) and any(readings) and not digits_agree:
+        return None  # No price or meter-number sequence supports the split.
+    return prices
+
+
+def corroborated_pair(e,cfg,samples,pair,rois,slots,old,readings,digits):
+    a,b,c,d,early=pair
+    if not stable_meter_geometry(e,cfg,samples,pair):
+        return None
+    prior=[im for _,im,_ in early if e.resume_control_level(im)>=104][-3:]
+    if len(prior)<2 or any(
+            sum(not e.empty_wordmark(e.card_preview(im,rois[slot],False)) for im in prior)<2
+            for slot in slots):
+        return None
+    values=[]
+    for group,level in zip(meter_groups(samples,pair),(a[2],b[2],d[2])):
+        reads=[e.bar_estimate(im,cfg) for _,im,v in group if v is not None and abs(v-level)<=.18
+               and e.resume_control_level(im)>=104]
+        clean=[v for v in reads if v is not None and v>=0 and abs(v-level)<=.65]
+        if len(clean)<2 or max(clean)-min(clean)>.23:
+            return None
+        values.append(median(clean))
+    old_level=old.get('cost_before')
+    if old_level is None or abs(old_level-values[0])>.55:
+        return None  # A fresh read must agree with the original paid window.
+    observed=(a[2]-b[2],c[2]-d[2])
+    return agree_independent_steps(observed,(values[0]-values[1],values[1]-values[2]),readings,digits)
+
+
 def recover(e,path,cfg,rows,out,tess,start,end,edges):
     rois=cfg['portrait_rois']
     windows=[a for a,b in pair_windows(edges)]
@@ -137,8 +193,11 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
         strip=evidence(e,path,cfg,lo,hi,60)
         samples=[(t,f,balance(e,f,cfg)) for t,f in strip]
         pair=read_pair(samples,at)
-        if pair is None:
-            continue
+        bar_only=pair is None
+        if bar_only:
+            samples,pair=live_bar_pair(e,cfg,strip,at)
+            if pair is None:
+                continue
         a,b,c,d,early=pair
         # Do not overwrite an already resolved back-to-back pair.
         matching=[r for r in rows if b[0]-.115<=r['video_seconds']<=d[0]+.095
@@ -161,23 +220,26 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
             continue
         observed=(a[2]-b[2],c[2]-d[2])
         readings=[resting_prices(e,cfg,early[-5:],slot,tess) for slot in (slot_a,slot_b)]
-        result=resolve_spends(observed,readings,(None,None,None),False)
+        digits=(None,None,None)
+        result=None if bar_only else resolve_spends(observed,readings,digits,False)
         if result is None:
             digits=meter_digits(e,cfg,samples,pair,tess)
-            if any(v is not None and abs(v-level)>1.15
-                   for v,level in zip(digits,(a[2],b[2],d[2]))):
-                continue  # A repeated contradictory digit is not an unreadable digit.
-            result=resolve_spends(observed,readings,digits,False)
-            if result is None and stable_meter_geometry(e,cfg,samples,pair):
-                # Prevent a previously empty lane from being interpreted as
-                # one of the cards that paid for this burst.
-                clean=[im for _,im,_ in early if e.resume_control_level(im)>=104][-3:]
-                if len(clean)>=2 and all(
-                        sum(not e.empty_wordmark(e.card_preview(im,rois[slot],False)) for im in clean)>=2
-                        for slot in (slot_a,slot_b)):
-                    result=resolve_spends(observed,readings,digits,True)
+            if not bar_only and all(v is None or abs(v-level)<=1.15 for v,level in zip(digits,(a[2],b[2],d[2]))):
+                result=resolve_spends(observed,readings,digits,False)
+                if result is None and stable_meter_geometry(e,cfg,samples,pair):
+                    clean=[im for _,im,_ in early if e.resume_control_level(im)>=104][-3:]
+                    if len(clean)>=2 and all(
+                            sum(not e.empty_wordmark(e.card_preview(im,rois[slot],False)) for im in clean)>=2
+                            for slot in (slot_a,slot_b)):
+                        result=resolve_spends(observed,readings,digits,True)
         if result is None:
-            continue
+            prices=corroborated_pair(e,cfg,samples,pair,rois,(slot_a,slot_b),old,readings,digits)
+            if prices is None:
+                old['payment_pair_review']={'drops':[round(x,2) for x in observed],
+                                            'badge_prices':[sorted(x) for x in readings],
+                                            'meter_digits':digits}
+                continue
+            result=prices,'slot_prices_and_independent_bar'
         prices,spend_source=result
         # Retain the standard clock check. If a key frame is unreadable,
         # seek a few more frames rather than rejecting the split outright.
@@ -192,7 +254,12 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
             if not any(t<=d[0] and u>d[0] and .033<=v-w<=.84
                        and abs((v-w)-(u-t))<=.16
                        for t,v in read for u,w in read):
-                continue
+                # An unreadable countdown must not remove two validated
+                # payments from an existing timed paid row.
+                if old.get('time_unclear') or old.get('battle_seconds') is None or not (
+                        spend_source=='slot_prices_and_independent_bar' or
+                        corroborated_pair(e,cfg,samples,pair,rois,(slot_a,slot_b),old,readings,digits)==prices):
+                    continue
         for slot,price,pre,post in ((slot_a,prices[0],a,b),(slot_b,prices[1],c,d)):
             row=saves(e,out,cfg,rows,slot,post[0],pre,post[:2],a[:2],tess,'',price)
             # Both examples came from the resting hand before the AUTO
@@ -200,6 +267,12 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
             row['portrait_evidence'][0]['raised']=False
             row.update(split_payment=True,auto_cast=True)
             row['split_cost_source']=spend_source
+            if slot==slot_a and old.get('cost_before') is not None and abs(old['cost_before']-a[2])<=.65:
+                row['cost_before']=old['cost_before']
+            elif slot==slot_b:
+                measured=e.slash_meter_geometry(pre[1],cfg)
+                if measured is not None and abs(measured-pre[2])<=.55:
+                    row['cost_before']=round(measured,2)
         rows.remove(old)
         n+=1
     if n:

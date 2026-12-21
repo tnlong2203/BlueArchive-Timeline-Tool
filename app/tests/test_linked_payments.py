@@ -86,3 +86,18 @@ class LinkedPaymentTests(unittest.TestCase):
         self.assertTrue(accepted([200]*17,levels))
         self.assertFalse(accepted([200]*5+[20]*3+[200]*9,levels))
         self.assertFalse(accepted([200]*17,[6.64]*5+[4.51]*3+[2.13]*9))
+
+    def test_independent_bar_read_can_outvote_one_wrong_badge(self):
+        from split_payment import agree_independent_steps
+
+        # The short middle shelf holds 5 before the second payment, not a
+        # transient refilling frame. One matching card price is enough when
+        # both separate debits agree in two optical bar measurements.
+        edge=(1.82,2.73)
+        segments=(2,2.75)
+        self.assertEqual(agree_independent_steps(edge,segments,({4},{3}),(7,6,2)),(2,3))
+        self.assertEqual(agree_independent_steps(edge,segments,({4},{6}),(7,5,2)),(2,3))
+        self.assertEqual(agree_independent_steps(edge,segments,(set(),set())),(2,3))
+        self.assertIsNone(agree_independent_steps(edge,segments,({4},{6}),(7,6,2)))
+        self.assertIsNone(agree_independent_steps(edge,(3,2),({2},{3})))
+        self.assertIsNone(agree_independent_steps((.86,3.91),(1,1),({1},{4})))
