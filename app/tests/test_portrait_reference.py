@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from PIL import Image,ImageDraw,ImageOps
+from PIL import Image,ImageDraw,ImageEnhance,ImageOps
 
 import portrait_reference as ref
 import timeline as engine
@@ -24,6 +24,23 @@ class ReferenceTests(unittest.TestCase):
         self.assertIsNotNone(ref.frame_quality(good))
         self.assertIsNone(ref.frame_quality(blue))
         self.assertIsNone(ref.frame_quality(Image.new('RGB',good.size,'white')))
+
+    def test_split_prompt_needs_two_distinct_linked_outgoing_views(self):
+        prior=self.art()
+        gray=ImageOps.grayscale(prior).convert('RGB')
+        dark=ImageEnhance.Brightness(gray).enhance(.72)
+        dim=ImageEnhance.Brightness(gray).enhance(.88)
+        face=ref.corroborate_split(engine,[(prior,prior)],[(10.02,dark),(10.08,dim)],
+                                   engine.aligned_gray_score)
+        self.assertIsNotNone(face)
+        self.assertIs(face[2][0],prior)
+        self.assertIsNone(ref.corroborate_split(engine,[(prior,prior)],[(10.02,dark),(10.08,dark)],
+                                                engine.aligned_gray_score))
+        wrong=dim.rotate(90,expand=True).resize(prior.size)
+        self.assertIsNone(ref.corroborate_split(engine,[(prior,prior)],[(10.02,dark),(10.08,wrong)],
+                                                engine.aligned_gray_score))
+        self.assertIsNone(ref.corroborate_split(engine,[(prior,prior)],[(10.02,dark),(10.02,dim)],
+                                                engine.aligned_gray_score))
 
     def test_stance_reference_pools_are_separate(self):
         a=Workbench.__new__(Workbench)

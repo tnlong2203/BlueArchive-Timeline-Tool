@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.55
+
+- Prompt for a readable split-cast portrait when multiple outgoing frames confirm the same face, even if bright hair lowers its clarity score. Works on saved sessions without changing cast detection.
+- Highlight and scroll to the row reached by playback without changing the row being edited. Selecting a row while playing jumps to its cast time and keeps playing.
+
 ## v1.0.54
 
 - Compare each close payment with the matching card price and two independent cost-bar readings. Two confirmed payments can stay separate when one price or clock read fails.

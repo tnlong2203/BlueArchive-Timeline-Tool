@@ -91,7 +91,7 @@ class DesktopPlayback(unittest.TestCase):
                         '-c:v','libx264','-threads','1','-pix_fmt','yuv420p',str(video)],check=True)
         return video
 
-    def test_play_row_preroll_pause_resume_and_stop_on_selection_tab_and_escape(self):
+    def test_play_preroll_pause_resume_and_stop_on_paused_selection_tab_and_escape(self):
         a=self.app
         folder,colors=self.open_fixture(self.make_video())
         self.assertEqual(a.current(),0)
@@ -115,6 +115,7 @@ class DesktopPlayback(unittest.TestCase):
         a.play_cast_button.invoke()
         self.assertIsNotNone(a.cast_clip)
         self.assertEqual(a.cast_clip_next,paused)
+        a.play_cast_button.invoke()  # Selecting while paused still shows the new cast still.
         a.table.selection_set('1')
         self.root.update()
         self.assertIsNone(a.cast_clip)
@@ -207,6 +208,8 @@ class DesktopPlayback(unittest.TestCase):
         self.wait_for(lambda:a.cast_clip is None and a.cast_clip_position is not None)
         self.assertAlmostEqual(a.cast_clip_position,2.5,delta=.08)
         self.assertTrue(a.cast_preview_title.get().startswith('Row 2'))
+        self.assertIn('playing',a.table.item('1','tags'))
+        self.assertNotIn('playing',a.table.item('0','tags'))
         self.assertEqual(a.current(),0)
         self.assertEqual(a.play_cast_button.cget('text'),'Resume preview')
         a.play_cast_button.invoke()
@@ -229,6 +232,45 @@ class DesktopPlayback(unittest.TestCase):
         self.assertGreater(a.cast_clip_position,4)
         self.assertTrue(a.cast_preview_title.get().startswith('Row 2'))
         self.assertEqual(a.play_cast_button.cget('text'),'Resume preview')
+
+    def test_playhead_scrolls_without_selecting_or_discarding_an_edit(self):
+        a=self.app
+        self.open_fixture(self.make_video(),times=(.2,.4))
+        for i in range(2,100):
+            a.table.insert('','end',iid=str(i),tags=('missing',),values=(i,))
+        self.root.update()
+        self.assertFalse(a.table.bbox('99'))
+        a.review_vars['manual_note'].set('Unsaved test note')
+        a.highlight_playing_rows((100,))
+        self.root.update()
+        self.assertTrue(a.table.bbox('99'))
+        self.assertEqual(a.table.item('99','tags'),('playing','missing'))
+        self.assertEqual(a.current(),0)
+        self.assertEqual(a.review_vars['manual_note'].get(),'Unsaved test note')
+        a.highlight_playing_rows((2,))
+        self.assertEqual(a.table.item('99','tags'),('missing',))
+        self.assertIn('playing',a.table.item('1','tags'))
+        a.stop_cast_preview()
+        self.assertNotIn('playing',a.table.item('1','tags'))
+        self.assertEqual(a.current(),0)
+
+    def test_selecting_a_row_during_playback_seeks_exactly_and_keeps_playing(self):
+        a=self.app
+        self.open_fixture(self.make_video(4.1),times=(.2,2.5))
+        a.play_cast_button.invoke()
+        self.wait_for(lambda:a.cast_clip_position is not None)
+        first=a.cast_clip
+        a.table.selection_set('1')
+        self.root.update()
+        self.assertTrue(first.cancelled.is_set())
+        self.assertIsNotNone(a.cast_clip)
+        self.assertIsNot(first,a.cast_clip)
+        self.assertEqual(a.current(),1)
+        self.assertEqual(a.cast_clip_next,2.5)
+        self.assertEqual(a.play_cast_button.cget('text'),'Pause preview')
+        self.wait_for(lambda:a.cast_clip_position is not None and a.cast_clip_position>=2.55)
+        self.assertIn('playing',a.table.item('1','tags'))
+        a.cancel_cast_preview()
 
     def test_closing_window_cancels_active_decoder(self):
         a=self.app

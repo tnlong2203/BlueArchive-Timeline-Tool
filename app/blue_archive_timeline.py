@@ -35,7 +35,7 @@ import auto_calibrate
 import scan_timing
 import cast_playback
 
-APP_VERSION = '1.0.54'
+APP_VERSION = '1.0.55'
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
 DEMO = BASE / 'demo'
@@ -393,6 +393,8 @@ class Workbench:
         self.cast_clip_position=None
         self.cast_clip_still=None
         self.cast_clip_markers=((),())
+        self.cast_playing_rows=()
+        self.cast_play_selection=None
         self.cast_clip_overlay=()
         self.cast_clip_deadline=None
         self.cast_seek_source=None
@@ -673,9 +675,10 @@ class Workbench:
             self.table.heading(key,text='Cursor' if key=='cursor' else label)
             self.table.column(key,width=width,stretch=False,minwidth=48)
         self.table.bind('<Configure>',self.fit_timeline_columns)
+        self.table.tag_configure('playing',background='#175879',foreground='#ffffff')
         self.table.tag_configure('missing',background='#4d2636',foreground='#fff0f1')
         self.table.tag_configure('student_review',background='#47391f',foreground='#fff3cb')
-        self.table.bind('<<TreeviewSelect>>',lambda e:self.sync_review())
+        self.table.bind('<<TreeviewSelect>>',self.select_timeline_row)
         side=ttk.Frame(f);side.grid(row=1,column=1,sticky='nsew');side.columnconfigure(1,weight=1);side.rowconfigure(1,weight=1,minsize=70)
         preview_head=ttk.Frame(side);preview_head.grid(row=0,column=0,columnspan=2,sticky='ew')
         self.cast_preview_title=tk.StringVar(value='Cast frame')
@@ -1414,6 +1417,7 @@ class Workbench:
         self.card_feature_cache={}
         self._gray_match_cache={}
         self.clear_portraits={}
+        self.split_portrait_cache={}
         self.name_suggestions={}
         self.student_retry_attempts=set()
         self.is_demo=demo
@@ -1473,6 +1477,7 @@ class Workbench:
 
     def refresh_rows(self,select=None,rebuild=True):
         if rebuild:
+            self.cast_playing_rows=()
             self.table.delete(*self.table.get_children())
             for i,r in enumerate(self.rows):
                 vals=[]
@@ -1501,6 +1506,9 @@ class Workbench:
                 else:
                     tags=('missing',) if engine.missing_row_fields(r) else ('student_review',) if engine.is_time_unclear(r) or engine.action_unclear(r) else ()
                 self.table.insert('','end',iid=str(i),values=vals,tags=tags)
+        if rebuild and getattr(self,'cast_clip_position',None) is not None:
+            self.cast_clip_markers=cast_playback.row_markers(self.rows)
+            self.reflect_cast_playhead(self.cast_clip_position)
         if select is not None and self.rows:
             iid=str(max(0,min(select,len(self.rows)-1)))
             self.table.selection_set(iid)
@@ -1516,6 +1524,26 @@ class Workbench:
     def current(self):
         s=self.table.selection()
         return int(s[0]) if s else None
+
+    def select_timeline_row(self,event=None):
+        i=self.current()
+        playing=(self.cast_clip is not None and not self.cast_seek_still
+                 and self.tabs.select()==str(self.review))
+        if playing and i==self.cast_play_selection:
+            return
+        self.sync_review()
+        if not playing or self.busy or i is None or i>=len(self.rows):
+            return
+        path=getattr(self,'session_review_video',None)
+        bounds=self.playback_bounds(i)
+        if bounds is None or not path or not Path(path).is_file():
+            return
+        self.capture_cast_still()
+        self.cast_clip_end=bounds[1]
+        self.cast_clip_next=self.rows[i]['video_seconds']
+        if self.cast_clip_end is not None and self.cast_clip_next>=self.cast_clip_end:
+            self.cast_clip_next=max(bounds[0],self.cast_clip_end-1/cast_playback.FPS)
+        self.start_cast_decoder(path)
 
     def sync_review(self):
         self.stop_cast_preview(restore=False)
@@ -1729,9 +1757,31 @@ class Workbench:
         self.start_cast_decoder(path,still=not playing)
 
     def capture_cast_still(self):
+        self.cast_play_selection=self.current()
         self.cast_clip_markers=cast_playback.row_markers(self.rows)
         self.cast_clip_still=self.evidence_image
         self.cast_clip_overlay=tuple(self.evidence.overlays)
+
+    def highlight_playing_rows(self,rows):
+        visible=tuple(str(i-1) for i in rows if self.table.exists(str(i-1)))
+        previous=self.cast_playing_rows
+        if visible==previous:
+            return
+        for iid in previous:
+            if iid not in visible and self.table.exists(iid):
+                tags=self.table.item(iid,'tags')
+                self.table.item(iid,tags=tuple(tag for tag in tags if tag!='playing'))
+        for iid in visible:
+            if iid not in previous:
+                self.table.item(iid,tags=('playing',*self.table.item(iid,'tags')))
+        self.cast_playing_rows=visible
+        if visible and not self.table.bbox(visible[0]):
+            self.table.see(visible[0])
+        # Unlike a selection, a tag or scroll never fires the row editor.
+
+    def reflect_cast_playhead(self,at):
+        self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,at))
+        self.highlight_playing_rows(cast_playback.playhead_rows(self.cast_clip_markers,at))
 
     def halt_cast_decoder(self):
         if self.cast_clip_timer is not None:
@@ -1743,12 +1793,14 @@ class Workbench:
 
     def stop_cast_preview(self,restore=True):
         self.halt_cast_decoder()
+        self.highlight_playing_rows(())
         if self.cast_clip_next is not None and restore:
             self.evidence.set(self.cast_clip_still,self.cast_clip_overlay)
         self.cast_clip_end=self.cast_clip_next=self.cast_clip_position=self.cast_clip_deadline=None
         self.cast_clip_still=None
         self.cast_clip_markers=((),())
         self.cast_clip_overlay=()
+        self.cast_play_selection=None
         self.cast_seek_still=False
         self.cast_seek_drag=False
         if self.rows and (i:=self.current()) is not None and i<len(self.rows):
@@ -1798,7 +1850,7 @@ class Workbench:
         cfg={**self.session_frame_cfg,'ffmpeg':self.cfg['ffmpeg']}
         player=self.cast_clip=cast_playback.LocalClip(path,cfg,self.cast_clip_next,self.cast_clip_end)
         self.play_cast_button.configure(text='Resume preview' if still else 'Pause preview')
-        self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,self.cast_clip_next))
+        self.reflect_cast_playhead(self.cast_clip_next)
         end=(engine.display_time(self.cast_clip_end) if self.cast_clip_end is not None else 'end of video')
         self.notice.set('Preview (muted) · '+engine.display_time(self.cast_clip_next)+' to '+end)
         self.cast_clip_deadline=time.perf_counter()+12
@@ -1825,7 +1877,7 @@ class Workbench:
             return
         started=time.perf_counter()
         self.cast_clip_position=at
-        self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,at))
+        self.reflect_cast_playhead(at)
         self.cast_clip_next=at+1/cast_playback.FPS
         self.cast_clip_deadline=started+12
         self.evidence.set(value)
@@ -1882,7 +1934,36 @@ class Workbench:
         return True
 
     def verified_art(self,row):
-        return getattr(self,'clear_portraits',{}).get(row.get('frame'))
+        return getattr(self,'clear_portraits',{}).get(row.get('frame')) or self.verified_split_art(row)
+
+    def verified_split_art(self,row):
+        # A single before-image may be penalized for white hair even when
+        # the eyes are sharp. Allow it only if the paid lane's outgoing art
+        # independently verifies it, with no wider visual-match threshold.
+        slot=row.get('portrait_slot')
+        anchor=row.get('confirmation_video_seconds',row.get('video_seconds'))
+        if (not row.get('split_payment') or not row.get('portrait_certain') or
+                type(slot) is not int or not 0<=slot<len(self.session_portrait_rois) or
+                not isinstance(anchor,(int,float)) or not math.isfinite(anchor)):
+            return None
+        outgoing=tuple((p.get('video_seconds'),p.get('frame'))
+                       for p in row.get('outgoing_portrait_evidence',[]) if isinstance(p,dict)
+                       and isinstance(p.get('video_seconds'),(int,float))
+                       and -.004<=p['video_seconds']-anchor<=.57 and isinstance(p.get('frame'),str))
+        if len({t for t,_ in outgoing})<2:
+            return None
+        cache=self.split_portrait_cache
+        key=(row.get('frame'),row.get('portrait_frame'),anchor,slot,outgoing)
+        if key not in cache:
+            import portrait_reference
+            prior=[]
+            for img,rois,lifted,_ in self.portrait_frame_candidates(row):
+                roi=rois[slot]
+                preview=engine.card_preview(img,roi,lifted==slot)
+                prior.extend((preview,view) for view in engine.card_views(img,roi,lifted==slot))
+            views=[(at,self.saved_image({'frame':path},'frame')) for at,path in outgoing]
+            cache[key]=portrait_reference.corroborate_split(engine,prior,views,self.cached_portrait_gray)
+        return cache[key]
 
     def name_assets(self,row,assets):
         import portrait_reference

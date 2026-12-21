@@ -33,6 +33,32 @@ def frame_quality(view):
     sharp=np.asarray(view.convert('L').filter(ImageFilter.FIND_EDGES),dtype=float)[5:-5,7:-6].mean()
     return min(83,detail)*.32+min(40,chroma)*1.38+light*.22+min(35,sharp)*.25-blue.mean()*58-white.mean()*9
 
+def corroborate_split(engine,prior,outgoing,aligned_score):
+    """Pick readable art only when two separate outgoing frames confirm it."""
+    linked=[]
+    seen=set()
+    for at,view in outgoing:
+        if view is None or frame_quality(view) is None or card_labels.empty_wordmark(view):
+            continue
+        key=(view.size,view.tobytes())
+        if key in seen:
+            continue
+        seen.add(key)
+        linked.append((at,engine.icon_feature(view)[2]))
+    if len({t for t,_ in linked})<2:
+        return None
+    choices=[]
+    for preview,view in prior:
+        q=frame_quality(view)
+        if q is None or not card_labels.has_portrait(preview,(view,)):
+            continue
+        seed=engine.icon_feature(view)[2]
+        votes=[(at,f) for at,f in linked if aligned_score(seed,f)>=.92]
+        if any(t!=u and aligned_score(a,b)>=.90 for t,a in votes for u,b in votes):
+            choices.append((q,preview,(view,)))
+    return max(choices,key=lambda x:x[0],default=None)
+
+
 def find(engine,source,cfg,rows,start):
     """Crop the same verified lane; never cross a previous cast in that lane."""
     rois=cfg['portrait_rois']

@@ -45,15 +45,20 @@ def row_markers(rows):
     return times,tuple(tuple(groups[at]) for at in times)
 
 
-def playhead_caption(markers,at):
+def playhead_rows(markers,at):
     times,groups=markers
     i=bisect_right(times,at+1e-9)-1
-    if i<0:
+    return groups[i] if i>=0 else ()
+
+
+def playhead_caption(markers,at):
+    active=playhead_rows(markers,at)
+    if not active:
         title='Before first cast'
-    elif len(groups[i])==1:
-        title=f'Row {groups[i][0]}'
+    elif len(active)==1:
+        title=f'Row {active[0]}'
     else:
-        title='Rows '+', '.join(map(str,groups[i]))
+        title='Rows '+', '.join(map(str,active))
     return f'{title} · {engine.display_time(at)}'
 
 
