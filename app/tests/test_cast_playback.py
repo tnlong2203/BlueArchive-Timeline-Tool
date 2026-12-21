@@ -187,6 +187,49 @@ class DesktopPlayback(unittest.TestCase):
         self.assertLess(max(rendered),1.05)
         self.assertIn('Preview finished',a.notice.get())
 
+    def seek_with_mouse(self,fraction,drag_from=None):
+        bar=self.app.cast_seek_bar
+        self.root.update()
+        x0,y=bar.coords(0)
+        x1,_=bar.coords(1)
+        x=round(x0+(x1-x0)*fraction)
+        initial=x if drag_from is None else round(x0+(x1-x0)*drag_from)
+        bar.event_generate('<Button-1>',x=initial,y=y)
+        if drag_from is not None:
+            bar.event_generate('<B1-Motion>',x=x,y=y)
+        bar.event_generate('<ButtonRelease-1>',x=x,y=y)
+
+    def test_seek_by_dragging_before_play_then_click_while_playing(self):
+        a=self.app
+        folder,_=self.open_fixture(self.make_video(4.1),times=(.6,1.8),start=.5,end=3.5)
+        self.wait_for(lambda:a.cast_seek_bar.instate(['!disabled']))
+        self.seek_with_mouse(2/3,drag_from=0)
+        self.wait_for(lambda:a.cast_clip is None and a.cast_clip_position is not None)
+        self.assertAlmostEqual(a.cast_clip_position,2.5,delta=.08)
+        self.assertTrue(a.cast_preview_title.get().startswith('Row 2'))
+        self.assertEqual(a.current(),0)
+        self.assertEqual(a.play_cast_button.cget('text'),'Resume preview')
+        a.play_cast_button.invoke()
+        self.wait_for(lambda:a.cast_clip_position>2.53)
+        prev=a.cast_clip
+        self.seek_with_mouse(.10)
+        self.wait_for(lambda:a.cast_clip is not prev and .72<=a.cast_clip_position<1.2)
+        self.assertTrue(prev.cancelled.is_set())
+        self.assertTrue(a.cast_preview_title.get().startswith('Row 1'))
+        self.assertEqual(a.play_cast_button.cget('text'),'Pause preview')
+        self.assertFalse((folder/'timeline-edited.json').exists())
+
+    def test_whole_video_takes_seek_end_from_source_duration(self):
+        a=self.app
+        self.open_fixture(self.make_video(4.1),times=(.2,3.5))
+        self.wait_for(lambda:a.cast_seek_bar.instate(['!disabled']))
+        self.assertEqual(a.cast_seek_bounds(),(0,4.1))
+        self.seek_with_mouse(1)
+        self.wait_for(lambda:a.cast_clip is None and a.cast_clip_position is not None)
+        self.assertGreater(a.cast_clip_position,4)
+        self.assertTrue(a.cast_preview_title.get().startswith('Row 2'))
+        self.assertEqual(a.play_cast_button.cget('text'),'Resume preview')
+
     def test_closing_window_cancels_active_decoder(self):
         a=self.app
         self.open_fixture(self.make_video())

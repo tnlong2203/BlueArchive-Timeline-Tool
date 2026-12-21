@@ -2094,14 +2094,15 @@ def frame_read_command(path,cfg,start):
             '-ss',str(start),'-i',path],filt
 
 
-def probe_video_duration(path,cfg):
+def probe_video_duration(path,cfg,*,local_only=False):
     """Optional duration metadata; unknown streams still analyze normally."""
+    protocols=['-protocol_whitelist','file,pipe'] if local_only else []
     try:
         ffmpeg=Path(executable(cfg['ffmpeg']))
         candidate=ffmpeg.with_name('ffprobe'+ffmpeg.suffix)
         probe=str(candidate) if candidate.is_file() else shutil.which('ffprobe')
         if probe:
-            result=subprocess.run([probe,'-v','error','-show_entries','format=duration',
+            result=subprocess.run([probe,'-v','error',*protocols,'-show_entries','format=duration',
                                    '-of','default=noprint_wrappers=1:nokey=1',path],
                                   capture_output=True,text=True,timeout=5,creationflags=NO_WINDOW)
             if not result.returncode:
@@ -2112,7 +2113,7 @@ def probe_video_duration(path,cfg):
                 if duration is not None and math.isfinite(duration) and duration>0:
                     return duration
         # The launcher may find a standalone ffmpeg installation.
-        meta=subprocess.run([str(ffmpeg),'-nostdin','-hide_banner','-i',path],
+        meta=subprocess.run([str(ffmpeg),'-nostdin','-hide_banner',*protocols,'-i',path],
                             capture_output=True,text=True,timeout=5,creationflags=NO_WINDOW)
         m=re.search(r'Duration:\s*(\d+):(\d+):(\d+\.\d+)',meta.stderr)
         if m:

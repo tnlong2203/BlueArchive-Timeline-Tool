@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.53
+
+- Click or drag the Timeline seek bar to jump anywhere in the analyzed range, during playback or while paused.
+
 ## v1.0.52
 
 - Keep Timeline playback going to the end of the analyzed range, or the end of the video if no end was set.

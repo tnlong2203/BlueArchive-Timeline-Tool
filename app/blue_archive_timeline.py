@@ -394,6 +394,10 @@ class Workbench:
         self.cast_clip_markers=((),())
         self.cast_clip_overlay=()
         self.cast_clip_deadline=None
+        self.cast_seek_source=None
+        self.cast_seek_duration=None
+        self.cast_seek_drag=False
+        self.cast_seek_still=False
         self.row_check_window=None
         self.review_links={}
         self.naming=None
@@ -411,7 +415,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.52')
+        r.title('Blue Archive Timeline v1.0.53')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -684,7 +688,19 @@ class Workbench:
         self.evidence=ImageCanvas(side,width=420,height=240)
         self.evidence.grid(row=1,column=0,columnspan=2,sticky='nsew',pady=(6,8))
         self.evidence.bind('<Button-1>',self.open_frame_viewer)
-        editor=ttk.Frame(side);editor.grid(row=2,column=0,columnspan=2,sticky='ew')
+        player=ttk.Frame(side);player.grid(row=2,column=0,columnspan=2,sticky='ew',pady=(0,5))
+        player.columnconfigure(0,weight=1)
+        self.cast_seek_value=tk.DoubleVar(value=0)
+        self.cast_seek_label=tk.StringVar(value='Video time')
+        self.cast_seek_bar=ttk.Scale(player,from_=0,to=1,variable=self.cast_seek_value,takefocus=True)
+        self.cast_seek_bar.grid(row=0,column=0,sticky='ew',padx=(0,6))
+        self.cast_seek_bar.state(['disabled'])
+        ttk.Label(player,textvariable=self.cast_seek_label,style='Muted.TLabel').grid(row=0,column=1)
+        for event,handler in (('<Button-1>',self.cast_seek_press),('<B1-Motion>',self.cast_seek_motion),
+                              ('<ButtonRelease-1>',self.cast_seek_release),('<Left>',self.cast_seek_key),
+                              ('<Right>',self.cast_seek_key),('<Home>',self.cast_seek_key),('<End>',self.cast_seek_key)):
+            self.cast_seek_bar.bind(event,handler)
+        editor=ttk.Frame(side);editor.grid(row=3,column=0,columnspan=2,sticky='ew')
         editor.columnconfigure(1,weight=1,minsize=67)
         editor.columnconfigure(3,weight=1,minsize=67)
         self.review_vars={}
@@ -706,8 +722,8 @@ class Workbench:
         ttk.Checkbutton(editor,text='Time unclear',variable=self.timing_flag).grid(
                          row=4,column=1,columnspan=3,sticky='w',pady=(2,0))
         self.student_choices=ttk.Frame(side)
-        self.student_choices.grid(row=3,column=0,columnspan=2,sticky='ew',pady=(0,1))
-        b=ttk.Frame(side);b.grid(row=4,column=0,columnspan=2,sticky='ew',pady=(5,0))
+        self.student_choices.grid(row=4,column=0,columnspan=2,sticky='ew',pady=(0,1))
+        b=ttk.Frame(side);b.grid(row=5,column=0,columnspan=2,sticky='ew',pady=(5,0))
         self.save_button=ttk.Button(b,text='Save row',command=self.save_row,style='CompactPrimary.TButton')
         self.save_button.pack(side='left')
         self.check_selected=ttk.Button(b,text='Check row…',command=self.check_row,style='Compact.TButton')
@@ -770,6 +786,7 @@ class Workbench:
         timed=(i is not None and i<len(self.rows)
                and self.playback_bounds(i) is not None)
         state(self.play_cast_button,self.cast_clip is not None or (timed and not self.busy))
+        self.refresh_cast_seek()
 
     def editor_snapshot(self):
         return tuple(v.get() for v in self.review_vars.values())+(self.timing_flag.get(),)
@@ -812,6 +829,11 @@ class Workbench:
                     self.logline(data)
                     if self.scan_progress_caption is None:
                         self.notice.set(data[:130])
+                elif name=='cast_duration':
+                    source,duration=data
+                    if source==self.cast_seek_source:
+                        self.cast_seek_duration=duration
+                        self.refresh_cast_seek()
                 elif name=='scan_started':
                     self.scan_started_at=data
                     self.elapsed_display.pack(side='right',padx=(10,0))
@@ -1612,6 +1634,104 @@ class Workbench:
         return cast_playback.clip_bounds(self.rows[i].get('video_seconds'),
                                          self.session_scan_start,self.session_scan_end)
 
+    def link_review_video(self,path):
+        if path!=getattr(self,'session_review_video',None):
+            self.stop_cast_preview()
+            self.session_review_video=path
+            self.refresh_cast_seek()
+
+    def cast_seek_bounds(self):
+        start=self.session_scan_start if cast_playback.valid_time(self.session_scan_start) else 0
+        ends=[p for p in (self.session_scan_end,self.cast_seek_duration)
+              if cast_playback.valid_time(p)]
+        return (start,min(ends)) if ends and min(ends)>start else None
+
+    def refresh_cast_seek(self):
+        path=getattr(self,'session_review_video',None)
+        source=path if path and self.rows and Path(path).is_file() else None
+        if source!=self.cast_seek_source:
+            self.cast_seek_source=source
+            self.cast_seek_duration=None
+            if source:
+                messages=self.message_queue
+                cfg={'ffmpeg':self.cfg['ffmpeg']}
+                def probe():
+                    duration=engine.probe_video_duration(source,cfg,local_only=True)
+                    messages.put(('cast_duration',(source,duration)))
+                threading.Thread(target=probe,daemon=True).start()
+        enabled=bool(source and not self.busy and self.cast_seek_bounds())
+        self.cast_seek_bar.state(['!disabled' if enabled else 'disabled'])
+        if not self.cast_seek_drag:
+            i=self.current()
+            at=self.cast_clip_position
+            if at is None and i is not None and i<len(self.rows):
+                at=self.rows[i].get('video_seconds')
+            self.show_cast_seek_time(at)
+
+    def show_cast_seek_time(self,at):
+        bounds=self.cast_seek_bounds() if self.cast_seek_source else None
+        if not bounds or not cast_playback.valid_time(at):
+            self.cast_seek_value.set(0)
+            self.cast_seek_label.set('Video time')
+            return
+        start,end=bounds
+        at=min(end,max(start,at))
+        self.cast_seek_value.set((at-start)/(end-start))
+        self.cast_seek_label.set(f'{engine.display_time(at)} / {engine.display_time(end)}')
+
+    def cast_seek_press(self,event):
+        if self.cast_seek_bar.instate(['!disabled']):
+            self.cast_seek_bar.focus_set()
+            self.cast_seek_drag=True
+            self.cast_seek_motion(event)
+        return 'break'
+
+    def cast_seek_motion(self,event):
+        if self.cast_seek_drag and (bounds:=self.cast_seek_bounds()):
+            x0,_=self.cast_seek_bar.coords(0)
+            x1,_=self.cast_seek_bar.coords(1)
+            start,end=bounds
+            self.show_cast_seek_time(start+(end-start)*min(1,max(0,(event.x-x0)/max(1,x1-x0))))
+        return 'break'
+
+    def cast_seek_release(self,event):
+        if self.cast_seek_drag and (bounds:=self.cast_seek_bounds()):
+            self.cast_seek_motion(event)
+            self.cast_seek_drag=False
+            start,end=bounds
+            self.seek_cast_preview(start+(end-start)*self.cast_seek_value.get())
+        return 'break'
+
+    def cast_seek_key(self,event):
+        if self.cast_seek_bar.instate(['!disabled']) and (bounds:=self.cast_seek_bounds()):
+            start,end=bounds
+            at=start+(end-start)*self.cast_seek_value.get()
+            target={'Home':start,'End':end,'Left':at-5,'Right':at+5}.get(event.keysym,at)
+            self.seek_cast_preview(target)
+        return 'break'
+
+    def seek_cast_preview(self,at):
+        bounds=self.cast_seek_bounds()
+        path=self.cast_seek_source
+        if self.busy or not bounds or not path or self.tabs.select()!=str(self.review):
+            return
+        playing=self.cast_clip is not None and not self.cast_seek_still
+        start,end=bounds
+        # A seek to the right edge shows the last playable frame, not EOF.
+        at=max(start,min(at,end-min(1/cast_playback.FPS,(end-start)/2)))
+        if self.cast_clip_next is None:
+            self.capture_cast_still()
+        self.halt_cast_decoder()
+        self.cast_clip_next=at
+        self.cast_clip_end=self.session_scan_end if cast_playback.valid_time(self.session_scan_end) else None
+        self.show_cast_seek_time(at)
+        self.start_cast_decoder(path,still=not playing)
+
+    def capture_cast_still(self):
+        self.cast_clip_markers=cast_playback.row_markers(self.rows)
+        self.cast_clip_still=self.evidence_image
+        self.cast_clip_overlay=tuple(self.evidence.overlays)
+
     def halt_cast_decoder(self):
         if self.cast_clip_timer is not None:
             self.root.after_cancel(self.cast_clip_timer)
@@ -1628,6 +1748,10 @@ class Workbench:
         self.cast_clip_still=None
         self.cast_clip_markers=((),())
         self.cast_clip_overlay=()
+        self.cast_seek_still=False
+        self.cast_seek_drag=False
+        if self.rows and (i:=self.current()) is not None and i<len(self.rows):
+            self.show_cast_seek_time(self.rows[i].get('video_seconds'))
         self.cast_preview_title.set('Cast frame')
         self.play_cast_button.configure(text='Play preview')
 
@@ -1644,6 +1768,7 @@ class Workbench:
     def toggle_cast_preview(self):
         if self.cast_clip is not None:
             self.halt_cast_decoder()
+            self.cast_seek_still=False
             self.cast_clip_deadline=None
             self.play_cast_button.configure(text='Resume preview')
             self.notice.set('Preview paused. Press Resume preview to continue.')
@@ -1661,15 +1786,17 @@ class Workbench:
             return
         if self.cast_clip_next is None:
             self.cast_clip_next,self.cast_clip_end=bounds
-            self.cast_clip_markers=cast_playback.row_markers(self.rows)
-            self.cast_clip_still=self.evidence_image
-            self.cast_clip_overlay=tuple(self.evidence.overlays)
+            self.capture_cast_still()
         if self.cast_clip_end is not None and self.cast_clip_next>=self.cast_clip_end:
             self.stop_cast_preview()
             return
+        self.start_cast_decoder(path)
+
+    def start_cast_decoder(self,path,still=False):
+        self.cast_seek_still=still
         cfg={**self.session_frame_cfg,'ffmpeg':self.cfg['ffmpeg']}
         player=self.cast_clip=cast_playback.LocalClip(path,cfg,self.cast_clip_next,self.cast_clip_end)
-        self.play_cast_button.configure(text='Pause preview')
+        self.play_cast_button.configure(text='Resume preview' if still else 'Pause preview')
         self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,self.cast_clip_next))
         end=(engine.display_time(self.cast_clip_end) if self.cast_clip_end is not None else 'end of video')
         self.notice.set('Preview (muted) · '+engine.display_time(self.cast_clip_next)+' to '+end)
@@ -1701,6 +1828,14 @@ class Workbench:
         self.cast_clip_next=at+1/cast_playback.FPS
         self.cast_clip_deadline=started+12
         self.evidence.set(value)
+        if not self.cast_seek_drag:
+            self.show_cast_seek_time(at)
+        if self.cast_seek_still:
+            self.halt_cast_decoder()
+            self.cast_seek_still=False
+            self.cast_clip_next=at
+            self.notice.set('Preview paused. Press Resume preview to continue.')
+            return
         delay=max(1,round(1000/cast_playback.FPS-1000*(time.perf_counter()-started)))
         self.cast_clip_timer=self.root.after(delay,lambda:self.poll_cast_preview(player))
 
@@ -3363,7 +3498,7 @@ class Workbench:
             self.background('Checking for extra casts between neighboring rows…',work,finish,cancel_job=active)
 
         def recheck_with(path):
-            self.session_review_video=path
+            self.link_review_video(path)
             if self.current()==index and index<len(self.rows) and self.rows[index]==refs[index]:
                 self.check_row()
             else:
@@ -3642,7 +3777,7 @@ class CastFrameViewer:
         path=filedialog.askopenfilename(parent=self.win,title='Choose the original source video',
             filetypes=[('Video files','*.mp4 *.mkv *.webm *.mov *.avi *.m4v'),('All files','*.*')])
         if path:
-            self.app.session_review_video=path
+            self.app.link_review_video(path)
             self.set_source(path)
 
     def load_link(self):
@@ -3655,7 +3790,7 @@ class CastFrameViewer:
         source=a.session_source
         cached=a.review_links.get(source)
         if cached and Path(cached).is_file():
-            a.session_review_video=cached
+            a.link_review_video(cached)
             self.set_source(cached)
             return
         folder=a.run_folder
@@ -3670,7 +3805,7 @@ class CastFrameViewer:
         def done(path):
             a.review_links[source]=path
             if a.run_folder==folder:
-                a.session_review_video=path
+                a.link_review_video(path)
                 if a.frame_viewer is not None:
                     a.frame_viewer.set_source(path)
             a.notice.set('Source video ready for frame review.')
