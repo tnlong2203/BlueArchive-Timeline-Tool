@@ -385,6 +385,7 @@ class Workbench:
         self.evidence_image=None
         self.frame_viewer=None
         self.cast_clip=None
+        self.session_scan_start=self.session_scan_end=None
         self.cast_clip_timer=None
         self.cast_clip_end=None
         self.cast_clip_next=None
@@ -410,7 +411,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.51')
+        r.title('Blue Archive Timeline v1.0.52')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -767,7 +768,7 @@ class Workbench:
         state(self.settings_button,not self.busy)
         i=self.current()
         timed=(i is not None and i<len(self.rows)
-               and cast_playback.clip_bounds(self.rows[i].get('video_seconds')) is not None)
+               and self.playback_bounds(i) is not None)
         state(self.play_cast_button,self.cast_clip is not None or (timed and not self.busy))
 
     def editor_snapshot(self):
@@ -1607,6 +1608,10 @@ class Workbench:
         self.evidence.configure(cursor='hand2' if img is not None else '')
         self.evidence.set(img)
 
+    def playback_bounds(self,i):
+        return cast_playback.clip_bounds(self.rows[i].get('video_seconds'),
+                                         self.session_scan_start,self.session_scan_end)
+
     def halt_cast_decoder(self):
         if self.cast_clip_timer is not None:
             self.root.after_cancel(self.cast_clip_timer)
@@ -1617,7 +1622,7 @@ class Workbench:
 
     def stop_cast_preview(self,restore=True):
         self.halt_cast_decoder()
-        if self.cast_clip_end is not None and restore:
+        if self.cast_clip_next is not None and restore:
             self.evidence.set(self.cast_clip_still,self.cast_clip_overlay)
         self.cast_clip_end=self.cast_clip_next=self.cast_clip_position=self.cast_clip_deadline=None
         self.cast_clip_still=None
@@ -1631,7 +1636,7 @@ class Workbench:
             self.stop_cast_preview()
 
     def cancel_cast_preview(self,event=None):
-        if self.cast_clip_end is not None and self.tabs.select()==str(self.review):
+        if self.cast_clip_next is not None and self.tabs.select()==str(self.review):
             self.stop_cast_preview()
             self.notice.set('Preview stopped. Showing the saved cast frame.')
             return 'break'
@@ -1646,7 +1651,7 @@ class Workbench:
         i=self.current()
         if self.busy or i is None or i>=len(self.rows) or self.tabs.select()!=str(self.review):
             return
-        bounds=cast_playback.clip_bounds(self.rows[i].get('video_seconds'))
+        bounds=self.playback_bounds(i)
         if bounds is None:
             return
         path=getattr(self,'session_review_video',None)
@@ -1654,20 +1659,20 @@ class Workbench:
             self.stop_cast_preview()
             self.notice.set('Preview needs the original video. Link a local copy in Inspect frames.')
             return
-        if self.cast_clip_end is None:
+        if self.cast_clip_next is None:
             self.cast_clip_next,self.cast_clip_end=bounds
             self.cast_clip_markers=cast_playback.row_markers(self.rows)
             self.cast_clip_still=self.evidence_image
             self.cast_clip_overlay=tuple(self.evidence.overlays)
-        if self.cast_clip_next>=self.cast_clip_end:
+        if self.cast_clip_end is not None and self.cast_clip_next>=self.cast_clip_end:
             self.stop_cast_preview()
             return
         cfg={**self.session_frame_cfg,'ffmpeg':self.cfg['ffmpeg']}
         player=self.cast_clip=cast_playback.LocalClip(path,cfg,self.cast_clip_next,self.cast_clip_end)
         self.play_cast_button.configure(text='Pause preview')
         self.cast_preview_title.set(cast_playback.playhead_caption(self.cast_clip_markers,self.cast_clip_next))
-        self.notice.set('Preview (muted) · '+engine.display_time(self.cast_clip_next)+' to '
-                        +engine.display_time(self.cast_clip_end))
+        end=(engine.display_time(self.cast_clip_end) if self.cast_clip_end is not None else 'end of video')
+        self.notice.set('Preview (muted) · '+engine.display_time(self.cast_clip_next)+' to '+end)
         self.cast_clip_deadline=time.perf_counter()+12
         player.start()
         self.cast_clip_timer=self.root.after(20,lambda:self.poll_cast_preview(player))

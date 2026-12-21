@@ -17,8 +17,11 @@ from cast_playback import clip_bounds, playhead_caption, row_markers
 
 class PreviewBounds(unittest.TestCase):
     def test_uses_row_video_time_not_battle_clock_and_clamps_start(self):
-        self.assertEqual(clip_bounds(600.25),(595.25,603.25))
-        self.assertEqual(clip_bounds(1.5),(0,4.5))
+        self.assertEqual(clip_bounds(600.25,10,700),(595.25,700))
+        self.assertEqual(clip_bounds(600.25,598,700),(598,700))
+        self.assertEqual(clip_bounds(1.5),(0,None))
+        self.assertIsNone(clip_bounds(30,10,20))
+        self.assertIsNone(clip_bounds(2,10,20))
         for invalid in (None,'1:10.000',True,-1,float('nan'),float('inf')):
             self.assertIsNone(clip_bounds(invalid))
 
@@ -63,28 +66,28 @@ class DesktopPlayback(unittest.TestCase):
             time.sleep(.01)
         self.fail('Timed out: '+self.app.notice.get())
 
-    def open_fixture(self,source):
+    def open_fixture(self,source,*,times=(5.4,.2),start=None,end=None):
         a=self.app
         folder=self.path/'history'
         folder.mkdir()
         colors=((10,128,80),(126,28,49))
         rows=[]
-        for i,(t,color) in enumerate(zip((5.4,.2),colors)):
+        for i,(t,color) in enumerate(zip(times,colors)):
             frame=f'cast-{i}.png'
             Image.new('RGB',(96,54),color).save(folder/frame)
             rows.append(dict(video_seconds=t,student='Fixture',battle_time='00:10.000',frame=frame,
                              cost_before=3,track_cursor=False))
         put_json(folder/'timeline.json',rows)
         put_json(folder/'session.json',{
-            'source':str(source),'analysis_size':[96,54],'track_cursor':False})
+            'source':str(source),'analysis_size':[96,54],'track_cursor':False,'start':start,'end':end})
         a.open_session(folder)
         self.root.update()
         return folder,colors
 
-    def make_video(self):
+    def make_video(self,duration=1.2):
         video=self.path/'source.mp4'
         subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i',
-                        'color=c=0x2950c0:s=96x54:r=20:d=1.2','-an',
+                        f'color=c=0x2950c0:s=96x54:r=20:d={duration}','-an',
                         '-c:v','libx264','-threads','1','-pix_fmt','yuv420p',str(video)],check=True)
         return video
 
@@ -152,6 +155,37 @@ class DesktopPlayback(unittest.TestCase):
         self.assertIsNotNone(a.cast_clip)
         self.assertEqual(a.cast_clip_next,0)
         a.cancel_cast_preview()
+
+    def test_playback_continues_past_the_old_limit_until_video_eof(self):
+        a=self.app
+        self.open_fixture(self.make_video(4.1),times=(.2,3.35))
+        a.play_cast_button.invoke()
+        self.assertIn('end of video',a.notice.get())
+        self.wait_for(lambda:a.cast_clip_position is not None and a.cast_clip_position>=3.4,seconds=7)
+        self.assertIn('Row 2 · ',a.cast_preview_title.get())
+        self.assertEqual(a.current(),0)
+        self.wait_for(lambda:a.cast_clip is None,seconds=4)
+        self.assertIn('Preview finished',a.notice.get())
+
+    def test_explicit_range_stops_even_when_the_video_has_more_frames(self):
+        a=self.app
+        self.open_fixture(self.make_video(2.5),times=(.65,.80),start=.5,end=1.05)
+        rendered=[]
+        present=a.evidence.set
+
+        def record(image,*args):
+            if a.cast_clip is not None and a.cast_clip_position is not None:
+                rendered.append(a.cast_clip_position)
+            return present(image,*args)
+
+        with patch.object(a.evidence,'set',record):
+            a.play_cast_button.invoke()
+            self.assertEqual(a.cast_clip_next,.5)
+            self.assertEqual(a.cast_clip_end,1.05)
+            self.wait_for(lambda:a.cast_clip is None)
+        self.assertGreater(max(rendered),.95)
+        self.assertLess(max(rendered),1.05)
+        self.assertIn('Preview finished',a.notice.get())
 
     def test_closing_window_cancels_active_decoder(self):
         a=self.app

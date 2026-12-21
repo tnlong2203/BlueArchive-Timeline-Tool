@@ -1,4 +1,4 @@
-"""Small, muted local clips for the Timeline preview; no OCR or screen work."""
+"""Stream muted local video for Timeline review without running analysis."""
 from __future__ import annotations
 
 from bisect import bisect_right
@@ -15,16 +15,23 @@ from PIL import Image
 import timeline as engine
 
 PRE_ROLL = 5
-POST_ROLL = 3
 FPS = 20
 MAX_SIZE = (640, 360)
 
 
-def clip_bounds(at):
-    """Keep a little post-roll while clamping the beginning to the video."""
-    if type(at) not in (float, int) or not math.isfinite(at) or at < 0:
+def valid_time(value):
+    return type(value) in (float, int) and math.isfinite(value) and value >= 0
+
+
+def clip_bounds(at, scan_start=None, scan_end=None):
+    """Seek five seconds before the cast, then stream to scan end or EOF."""
+    if not valid_time(at):
         return None
-    return max(0, at-PRE_ROLL), at+POST_ROLL
+    start=scan_start if valid_time(scan_start) else 0
+    end=scan_end if valid_time(scan_end) and scan_end>start else None
+    if at<start or (end is not None and at>end):
+        return None
+    return max(start,at-PRE_ROLL),end
 
 
 def row_markers(rows):
@@ -32,7 +39,7 @@ def row_markers(rows):
     groups=defaultdict(list)
     for i,row in enumerate(rows,1):
         at=row.get('video_seconds')
-        if clip_bounds(at) is not None:
+        if valid_time(at):
             groups[at].append(i)
     times=tuple(sorted(groups))
     return times,tuple(tuple(groups[at]) for at in times)
@@ -100,8 +107,10 @@ class LocalClip:
                 **cfg,'analysis_size':(width,height),'sample_fps':FPS},start)
             input_flag = cmd.index('-i')
             cmd[input_flag:input_flag] = ['-protocol_whitelist','file,pipe']
-            cmd += ['-t',str(end-start),'-map','0:V:0','-an','-sn','-vf',filt,
-                    '-frames:v',str(math.ceil((end-start)*FPS)),
+            if end is not None:
+                duration=end-start
+                cmd += ['-t',str(duration),'-frames:v',str(math.ceil(duration*FPS))]
+            cmd += ['-map','0:V:0','-an','-sn','-vf',filt,
                     '-pix_fmt','rgb24','-threads','1','-f','rawvideo','pipe:1']
             if self.cancelled.is_set():
                 return

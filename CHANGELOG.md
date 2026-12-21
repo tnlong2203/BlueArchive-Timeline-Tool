@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.52
+
+- Keep Timeline playback going to the end of the analyzed range, or the end of the video if no end was set.
+
 ## v1.0.51
 
 - Keep two close paid casts separate when the live bar shows two stable drops and both cards leave, even if some price or meter digits are unreadable.
