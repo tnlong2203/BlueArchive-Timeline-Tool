@@ -1242,6 +1242,70 @@ class DesktopSmoke(unittest.TestCase):
         self.assertEqual(list(out.iterdir()),[prior])
         self.assertEqual(sentinel.read_text(),'untouched')
 
+    def test_optional_comparison_reuses_range_profile_and_keeps_only_new(self):
+        a=self.app
+        source=self.path/'fixture.mp4'
+        source.touch()
+        out=self.path/'comparison'
+        a.source.set(str(source))
+        a.output.set(str(out))
+        a.start.set('0:01');a.end.set('0:02')
+        a.compare_control.invoke()
+        calls=[]
+        def fake_run(job,cmd,log,extra_env):
+            flag='--legacy-cast-matching'
+            calls.append((cmd,read_json(cmd[cmd.index('--config')+1])))
+            log('Analyzing only 0:01.000 to 0:02.000 (video time).')
+            log('SCAN_PROGRESS 37')
+            log('SCAN_PHASE checking')
+            stage=Path(cmd[cmd.index('--out')+1])
+            stage.mkdir(exist_ok=True)
+            rows=[dict(video_seconds=1.2,student='Fixture',battle_time='00:05.000',cost_before=5,
+                       track_cursor=False)]
+            if flag not in cmd:
+                rows.append({**rows[0],'video_seconds':1.4})
+            put_json(stage/'timeline.json',rows)
+            log('SCAN_PROGRESS 100')
+        with patch.object(ScanProcess,'run',fake_run), patch('blue_archive_timeline.messagebox.showerror') as err:
+            a.go.invoke()
+            limit=time.monotonic()+8
+            while a.busy and time.monotonic()<limit:
+                self.root.update();time.sleep(.01)
+            self.assertFalse(a.busy)
+            self.assertFalse(err.called,err.call_args)
+        self.assertEqual(len(calls),2)
+        old, new = (cmd for cmd,cfg in calls)
+        flag='--legacy-cast-matching'
+        self.assertIn(flag,old)
+        self.assertNotIn(flag,new)
+        old_output=old.index('--out')+1
+        new_output=new.index('--out')+1
+        self.assertEqual([v for i,v in enumerate(old) if i!=old_output and v!=flag],
+                         [v for i,v in enumerate(new) if i!=new_output])
+        self.assertEqual(calls[0][1],calls[1][1])
+        self.assertEqual(list(out.iterdir()),[a.run_folder])
+        self.assertEqual(len(a.rows),2)
+        self.assertFalse((a.run_folder/'scratch').exists())
+        timing=read_json(a.run_folder/'session.json')['analysis_timing']
+        self.assertEqual((timing['old']['casts'],timing['new']['casts']),(1,2))
+        self.assertIn('Old:',a.scan_summary.get())
+        self.assertIn('/ 2 rows (+1)',a.scan_summary.get())
+        a.open_session(a.run_folder)
+        self.assertIn('/ 2 rows (+1)',a.scan_summary.get())
+
+    def test_analysis_progress_switches_from_frames_to_indeterminate_checks(self):
+        a=self.app
+        updates=[(('Old (1 of 2)','Scanning frames',37),'determinate','37%'),
+                 (('Old (1 of 2)','Checking casts',None),'indeterminate','Checking casts'),
+                 (('New (2 of 2)','Scanning frames',5),'determinate','5%')]
+        for event,mode,notice in updates:
+            a.message_queue.put(('scan_progress',event))
+            self.root.after_cancel(a.poll_id)
+            a.poll()
+            self.assertEqual(str(a.progress['mode']),mode)
+            self.assertIn(notice,a.notice.get())
+        self.assertFalse(a.automatic_student_blank({'inferred_cast_group':'combined'}))
+
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('tesseract'),'requires video/OCR executables')
     def test_analyze_from_desktop_entry_point(self):
         a=self.app
@@ -1274,6 +1338,10 @@ class DesktopSmoke(unittest.TestCase):
         self.assertTrue((a.run_folder/'session.json').exists())
         manifest=read_json(a.run_folder/'session.json')
         self.assertEqual((manifest['start'],manifest['end']),(1.0,2.25))
+        self.assertEqual(set(manifest['analysis_timing']),{'new'})
+        self.assertEqual(manifest['analysis_timing']['new']['casts'],1)
+        self.assertGreater(manifest['analysis_timing']['new']['seconds'],0)
+        self.assertIn('Analysis time:',a.scan_summary.get())
         self.assertFalse(manifest['track_cursor'])
         self.assertEqual(read_json(a.config_path)['ocr_workers'],2)
         self.assertIn('CPU workers for OCR:',a.log.get('1.0','end'))

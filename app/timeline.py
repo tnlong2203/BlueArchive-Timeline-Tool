@@ -109,8 +109,9 @@ def action_unclear(row):
 
 def display_notes(row):
     manual=str(row.get('manual_note') or '').strip()
-    generated='Time unclear' if is_time_unclear(row) else ''
-    return '; '.join(part for part in (generated,manual) if part)
+    generated=('Inferred cast count; order unclear' if row.get('inferred_cast_group') else 'Time unclear') if is_time_unclear(row) else ''
+    ambiguous='Cast count unclear' if row.get('cost_count_unclear') else ''
+    return '; '.join(part for part in (generated,ambiguous,manual) if part)
 
 
 def simple_row(row):
@@ -2093,6 +2094,39 @@ def frame_read_command(path,cfg,start):
             '-ss',str(start),'-i',path],filt
 
 
+def probe_video_duration(path,cfg):
+    """Optional duration metadata; unknown streams still analyze normally."""
+    try:
+        ffmpeg=Path(executable(cfg['ffmpeg']))
+        candidate=ffmpeg.with_name('ffprobe'+ffmpeg.suffix)
+        probe=str(candidate) if candidate.is_file() else shutil.which('ffprobe')
+        if probe:
+            result=subprocess.run([probe,'-v','error','-show_entries','format=duration',
+                                   '-of','default=noprint_wrappers=1:nokey=1',path],
+                                  capture_output=True,text=True,timeout=5,creationflags=NO_WINDOW)
+            if not result.returncode:
+                try:
+                    duration=float(result.stdout.strip())
+                except ValueError:
+                    duration=None
+                if duration is not None and math.isfinite(duration) and duration>0:
+                    return duration
+        # The launcher may find a standalone ffmpeg installation.
+        meta=subprocess.run([str(ffmpeg),'-nostdin','-hide_banner','-i',path],
+                            capture_output=True,text=True,timeout=5,creationflags=NO_WINDOW)
+        m=re.search(r'Duration:\s*(\d+):(\d+):(\d+\.\d+)',meta.stderr)
+        if m:
+            h,minutes,seconds=map(float,m.groups())
+            return h*3600+minutes*60+seconds
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return None
+
+
+def scan_percent(elapsed,total):
+    return min(99,max(0,int(100*elapsed/total))) if total and total>0 else None
+
+
 def review_frames(path,cfg,start,count):
     """Seek a small batch of sampled frames for the viewer, without OCR or disk writes."""
     w,h=cfg['analysis_size']
@@ -2173,14 +2207,14 @@ def configured_assets(cfg):
     return student_assets(cfg),cursor_asset(cfg)
 
 
-def analyze(source,cfg,out,start=0,end=None,defer_table=False):
+def analyze(source,cfg,out,start=0,end=None,defer_table=False,legacy_cast_matching=False):
     workers=worker_count(cfg)
     with OCRScan(workers):
         print(f'CPU workers for OCR: {workers} · Sampling: {cfg["sample_fps"]:g} frames/sec',flush=True)
-        return _analyze(source,cfg,out,start,end,defer_table)
+        return _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching)
 
 
-def _analyze(source,cfg,out,start,end,defer_table):
+def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
     if start < 0 or (end is not None and end<=start):
         raise ValueError('Start must be nonnegative; end must be after start.')
     tesseract=executable(cfg['tesseract'] or 'tesseract')
@@ -2484,9 +2518,18 @@ def _analyze(source,cfg,out,start,end,defer_table):
     window=f'{display_time(start)} to '+(display_time(end) if end is not None else 'end of video')
     with tempfile.TemporaryDirectory(prefix='ba-video-') as temp:
         path=resolve_video(source,temp)
+        duration=probe_video_duration(path,cfg)
+        stop=min(end,duration) if end is not None and duration is not None else (end if end is not None else duration)
+        total=stop-start if stop is not None else None
+        progress=None
+        inferred={}
         print(f'Analyzing only {window} (video time).',flush=True)
         for sec,img in read_frames(path,cfg,start,end):
             nframes+=1
+            pct=scan_percent(sec-start,total)
+            if pct is not None and pct!=progress:
+                progress=pct
+                print(f'SCAN_PROGRESS {pct}',flush=True)
             if nframes%max(1,round(cfg['sample_fps']*10))==0:
                 print(f'{window} · at {display_time(sec)} · {len(rows)} candidate casts',flush=True)
             b=bar_estimate(img,cfg)
@@ -2610,6 +2653,8 @@ def _analyze(source,cfg,out,start,end,defer_table):
                 if (slot:=resume_payment_candidate(hist[-1],sample,history,cfg)) is not None:
                     resume_probe=(hist[-1],[sample],history,slot)
             hist.append((sec,img,b))
+        if nframes:
+            print('SCAN_PHASE checking',flush=True)
         for item in awaiting_name:
             finish_late(*item)
         for candidate in awaiting:
@@ -2669,6 +2714,9 @@ def _analyze(source,cfg,out,start,end,defer_table):
             remove_idle_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             remove_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             rows[:]=ordered
+            if not legacy_cast_matching:
+                from price_matching import recover as recover_prices
+                inferred=recover_prices(sys.modules[__name__],cfg,ordered,out,tesseract)
             from adaptive_portrait import add_outgoing_evidence
             add_outgoing_evidence(path,ordered,cfg,out,start,end)
             rows.extend(record_redraws(redraw.results,ordered,cfg,out,tesseract,cursor))
@@ -2686,12 +2734,14 @@ def _analyze(source,cfg,out,start,end,defer_table):
             anchor_cast_times(sys.modules[__name__],path,rows,cfg,start,end,out,tesseract,cursor)
     if not nframes:
         raise ValueError('No frames decoded in the selected interval.')
+    rows=[outrow for row in rows for outrow in inferred.get(id(row),[row])]
     rows=[normalize_timing(r) for r in sorted(rows,key=lambda r:r['video_seconds'])]
     (out/'timeline.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding='utf-8')
     source_name=Path(source).name if '://' not in source else source
     if not defer_table:
         write_tables(out,rows,source_name,cfg['output_size'])
     print(f'{len(rows)} candidate casts · {nframes} frames',flush=True)
+    print('SCAN_PROGRESS 100',flush=True)
     if not defer_table:
         print(f'Review: {out / "review.html"}',flush=True)
     return rows
@@ -3367,6 +3417,7 @@ def main(args=None):
     a.add_argument('--end',type=timestamp)
     a.add_argument('--out',required=True)
     a.add_argument('--defer-table',action='store_true',help=argparse.SUPPRESS)
+    a.add_argument('--legacy-cast-matching',action='store_true',help='Use the previous cast matching for comparison')
     for mode in ('inspect','frame','register','cursor'):
         q=sub.add_parser(mode)
         q.add_argument('source')
@@ -3383,7 +3434,7 @@ def main(args=None):
     try:
         cfg=profile(o.config)
         if o.command=='analyze':
-            analyze(o.source,cfg,o.out,o.start,o.end,o.defer_table)
+            analyze(o.source,cfg,o.out,o.start,o.end,o.defer_table,o.legacy_cast_matching)
         elif o.command=='inspect':
             print(json.dumps(inspect(o.source,cfg,o.at),indent=2,ensure_ascii=False))
         elif o.command=='frame':

@@ -32,6 +32,7 @@ import gap_review
 import card_labels
 import special_card_labels
 import auto_calibrate
+import scan_timing
 
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
@@ -353,6 +354,9 @@ class Workbench:
         self.end=tk.StringVar(value=self.settings.get('end',''))
         self.track_cursor=tk.BooleanVar(value=self.settings.get('track_cursor',True))
         self.session_tracks_cursor=True
+        self.compare_scans=tk.BooleanVar(value=False)
+        self.scan_summary=tk.StringVar(value='')
+        self.scan_progress_caption=None
         self.at=tk.StringVar(value='0:00')
         self.width=tk.StringVar(value=str(self.cfg['output_size'][0]))
         self.height=tk.StringVar(value=str(self.cfg['output_size'][1]))
@@ -395,7 +399,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.48')
+        r.title('Blue Archive Timeline v1.0.49')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -515,9 +519,12 @@ class Workbench:
         self.stop.state(['disabled'])
         self.track_control=ttk.Checkbutton(actions,text='Track cursor',variable=self.track_cursor)
         self.track_control.pack(side='left',padx=(16,0))
-        ttk.Label(actions,text='Results open in Timeline.',style='Muted.TLabel').pack(side='left',padx=(14,0))
-        self.log_toggle=self.button(f,'Show analysis log',lambda:self.set_log_visible(not self.log_visible))
-        self.log_toggle.grid(row=7,column=0,sticky='w',pady=(0,6))
+        self.compare_control=ttk.Checkbutton(actions,text='Compare old vs new (2 scans)',variable=self.compare_scans)
+        self.compare_control.pack(side='left',padx=(16,0))
+        status=ttk.Frame(f);status.grid(row=7,column=0,sticky='ew',pady=(0,6))
+        self.log_toggle=self.button(status,'Show analysis log',lambda:self.set_log_visible(not self.log_visible))
+        self.log_toggle.pack(side='left')
+        ttk.Label(status,textvariable=self.scan_summary,style='Muted.TLabel').pack(side='left',padx=(12,0))
         self.log=self.textbox(f,9);self.log.grid(row=8,column=0,sticky='nsew')
         self.set_log_visible(False)
         self.logline('Choose a video and press Analyze video. If the HUD is being misread, use Calibrate.')
@@ -742,6 +749,7 @@ class Workbench:
         state(self.next_issue,has_rows and any(needs_review(r) for r in self.rows))
         state(self.open_session_button,not self.busy)
         state(self.settings_button,not self.busy)
+        state(self.compare_control,not self.busy)
 
     def editor_snapshot(self):
         return tuple(v.get() for v in self.review_vars.values())+(self.timing_flag.get(),)
@@ -782,9 +790,25 @@ class Workbench:
                 name,data=self.message_queue.get_nowait()
                 if name=='log':
                     self.logline(data)
-                    self.notice.set(data[:130])
+                    if self.scan_progress_caption is None:
+                        self.notice.set(data[:130])
+                elif name=='scan_progress':
+                    caption,phase,value=data
+                    self.scan_progress_caption=caption
+                    if value is None:
+                        if str(self.progress['mode'])!='indeterminate':
+                            self.progress.configure(mode='indeterminate')
+                            self.progress.start(12)
+                        self.notice.set(f'{caption}: {phase}…')
+                    else:
+                        if str(self.progress['mode'])!='determinate':
+                            self.progress.stop()
+                            self.progress.configure(mode='determinate',maximum=100)
+                        self.progress.configure(value=value)
+                        self.notice.set(f'{caption}: {phase}… {value}%')
                 elif name=='done':
                     self.busy=False
+                    self.scan_progress_caption=None
                     self.progress.stop()
                     self.progress.pack_forget()
                     self.go.state(['!disabled'])
@@ -824,6 +848,7 @@ class Workbench:
         self.stop.state(['!disabled'] if cancel_job else ['disabled'])
         self.show_cancel(cancel_job is not None)
         self.refresh_menu_states()
+        self.progress.configure(mode='indeterminate',value=0)
         self.progress.pack(side='right',padx=(10,0))
         self.progress.start(12)
         self.notice.set(message)
@@ -949,20 +974,74 @@ class Workbench:
             snapshot=self.home/f'scan-{uuid4().hex[:8]}.json'
             put_json(snapshot,cfg)
             job=ScanProcess()
-            stage=out.parent/('.incomplete-'+uuid4().hex)
+            stage=out.parent/('.incomplete-'+uuid4().hex[:8])
             scratch=stage/'scratch'
-            cmd=[engine.worker_python(),'-u',str(BASE/'timeline.py'),'--config',str(snapshot),
-                 'analyze',src,'--out',str(stage),'--start',str(a),'--defer-table']
-            if b is not None:cmd.extend(['--end',str(b)])
+            compare=self.compare_scans.get()
+            worker=engine.worker_python()
+            command=[worker,'-u',str(BASE/'timeline.py'),'--config',str(snapshot),'analyze']
+            bounds=['--start',str(a),'--defer-table']
+            if b is not None:
+                bounds.extend(['--end',str(b)])
+
+            def emit(name,data):
+                self.message_queue.put((name,data))
+
+            def analyze(path,destination,caption,legacy=False):
+                cmd=[*command,path,'--out',str(destination),*bounds]
+                if legacy:
+                    cmd.append('--legacy-cast-matching')
+                emit('log',f'{caption}: starting analysis.')
+                emit('scan_progress',(caption,'Scanning frames',None))
+                started=time.perf_counter()
+
+                def log(msg):
+                    nonlocal started
+                    if msg.startswith('Analyzing only '):
+                        # Download and startup of the analyzer are not part of the scan.
+                        started=time.perf_counter()
+                    if msg=='SCAN_PHASE checking':
+                        emit('scan_progress',(caption,'Checking casts',None))
+                    elif msg.startswith('SCAN_PROGRESS ') and msg[14:].isdigit():
+                        value=min(100,max(0,int(msg[14:])))
+                        phase='Scan complete' if value==100 else 'Scanning frames'
+                        emit('scan_progress',(caption,phase,value))
+                    else:
+                        emit('log',msg)
+
+                job.run(cmd,log,{key:str(scratch) for key in ('TMPDIR','TEMP','TMP')})
+                seconds=round(time.perf_counter()-started,3)
+                rows=read_json(destination/'timeline.json')
+                return {'seconds':seconds,'casts':len(rows)}
+
             def work():
                 try:
                     job.check()
                     scratch.mkdir(parents=True)
-                    job.run(cmd,lambda msg:self.message_queue.put(('log',msg)),
-                            {'TMPDIR':str(scratch),'TEMP':str(scratch),'TMP':str(scratch)})
+                    timing={}
+                    path=src
+                    if compare and src.startswith(('http://','https://')):
+                        # Fetch once and reuse identical bytes, without counting download in either run.
+                        emit('scan_progress',('Comparison','Downloading video once',None))
+                        input_file=scratch/'input.json'
+                        code=(
+                            'import json, sys; from pathlib import Path; '
+                            'sys.path.insert(0, sys.argv[1]); '
+                            'from timeline import resolve_video; '
+                            'Path(sys.argv[4]).write_text(json.dumps(resolve_video(sys.argv[2], sys.argv[3])),'
+                            'encoding="utf-8")'
+                        )
+                        job.run([worker,'-u','-c',code,str(BASE),src,str(scratch),str(input_file)],
+                                lambda msg:emit('log',msg))
+                        path=read_json(input_file)
+                    if compare:
+                        old=scratch/'old'
+                        timing['old']=analyze(path,old,'Old (1 of 2)',legacy=True)
+                        job.check()
+                        shutil.rmtree(old)
+                    timing['new']=analyze(path,stage,'New (2 of 2)' if compare else 'Analysis')
                     job.check()
                     shutil.rmtree(scratch)
-                    put_json(stage/'session.json',meta)
+                    put_json(stage/'session.json',{**meta,'analysis_timing':timing})
                     return job.commit(lambda:stage.rename(out))
                 finally:
                     snapshot.unlink(missing_ok=True)
@@ -976,8 +1055,15 @@ class Workbench:
                                 if attempt==3:
                                     raise ValueError('Analysis stopped, but Windows still has a temporary file open. The unfinished folder is '+str(stage))
                                 time.sleep(.25)
+
+            def done(folder):
+                self.logline(scan_timing.summary(read_json(folder/'session.json').get('analysis_timing')))
+                self.open_session(folder,prompt=True)
+
             label=engine.display_time(a)+' to '+(engine.display_time(b) if b is not None else 'end')
-            self.background('Analyzing '+label+'…',work,lambda folder:self.open_session(folder,prompt=True),cancel_job=job)
+            self.scan_summary.set('')
+            verb='Comparing old vs new for ' if compare else 'Analyzing '
+            self.background(verb+label+'…',work,done,cancel_job=job)
         self.safe(start_scan)
 
     def load_frame(self,raw):
@@ -1261,6 +1347,7 @@ class Workbench:
         if not isinstance(data,list) or any(not isinstance(r,dict) for r in data):
             raise ValueError('This folder does not contain a readable timeline session.')
         info=read_json(folder/'session.json') if (folder/'session.json').exists() else {}
+        self.scan_summary.set(scan_timing.summary(info.get('analysis_timing')))
         self.run_size=tuple(info.get('resolution',self.cfg['output_size']))
         self.session_tracks_cursor=info.get('track_cursor',True)
         self.session_source=info.get('source','')
@@ -1358,8 +1445,9 @@ class Workbench:
         self.tabs.select(self.review)
         hint=(f' {len(self.name_suggestions)} possible name matches to review.' if self.name_suggestions else
               ' Select a row to see its cast frame.')
+        timing=self.scan_summary.get()
         self.notice.set('Preview demo only. No real match analyzed.' if self.is_demo else
-                        f'{len(self.rows)} candidate casts.'+hint)
+                        (f'{len(self.rows)} candidate casts.' + (f' {timing}' if timing else hint)))
         self.sync_review()
 
     def refresh_rows(self,select=None,rebuild=True):
@@ -1952,7 +2040,7 @@ class Workbench:
     def recover_saved_student_cards(self):
         """Retry blank identities when asked, without changing named rows or decoding video."""
         candidates=[(i,r) for i,r in enumerate(self.rows) if not r.get('student')
-                    and not r.get('portrait_certain') and r.get('before_frame')
+                    and not r.get('portrait_certain') and not r.get('inferred_cast_group') and r.get('before_frame')
                     and (r.get('nearby_frames') or r.get('departure_frames'))]
         if not candidates:
             return False
@@ -1988,7 +2076,7 @@ class Workbench:
     @staticmethod
     def automatic_student_blank(row):
         return (not row.get('student') and not row.get('redraw_used') and row.get('status') not in ('manual','reviewed')
-                and not row.get('student_manually_cleared'))
+                and not row.get('student_manually_cleared') and not row.get('inferred_cast_group'))
 
     def retry_missing_students(self,then=None):
         """Run once per unresolved row and available roster after ordinary naming."""
@@ -2119,7 +2207,7 @@ class Workbench:
 
     def verify_prompt_slot(self,row):
         """Use a unique rise-and-hold across payment, never a later isolated card."""
-        if (row.get('student') or row.get('redraw_used') or not row.get('portrait_certain')
+        if (row.get('student') or row.get('redraw_used') or row.get('inferred_cast_group') or not row.get('portrait_certain')
                 or row.get('portrait_evidence') or not row.get('outgoing_portrait_evidence')
                 or row.get('status') in ('manual','reviewed') or row.get('copied_card')):
             return False
@@ -2412,7 +2500,8 @@ class Workbench:
         if not quiet and retry_saved and self.recover_saved_student_cards():
             return
         ready=[i for i,r in enumerate(self.rows) if not r.get('student') and r.get('before_frame')
-               and not r.get('redraw_used') and r.get('portrait_certain') and type(r.get('portrait_slot')) is int]
+               and not r.get('redraw_used') and not r.get('inferred_cast_group')
+               and r.get('portrait_certain') and type(r.get('portrait_slot')) is int]
         selected=self.current()
         if self.reuse_student_names(self.portrait_assets(),ready):
             self.save_rows()

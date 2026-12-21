@@ -203,7 +203,7 @@ def add_outgoing_evidence(source,rows,cfg,out,start,end):
         return
     print('Checking outgoing card portraits…',flush=True)
     for i,row in enumerate(rows):
-        if row.get('student'):
+        if row.get('student') or row.get('cost_matching_clear_views'):
             continue
         after=rows[i+1]['video_seconds'] if i+1<len(rows) else end
         if end is not None and after is not None:
@@ -216,6 +216,10 @@ def add_outgoing_evidence(source,rows,cfg,out,start,end):
         if not evidence:
             continue
         slot,images=evidence
+        if row.get('cost_matched_slot') and row.get('portrait_slot')!=slot:
+            # Direct evidence of a different paying lane supersedes the price hint.
+            for key in ('cost_matched_slot','card_cost','portrait_evidence','portrait_frame'):
+                row.pop(key,None)
         row['portrait_slot']=slot
         row['portrait_certain']=True
         outgoing=[]

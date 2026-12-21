@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.49
+
+- Use confirmed cost-bar drops and recent card prices to resolve an unreadable cast slot or infer the count of a combined spend. Leave unknown names and order for review.
+- Show frame-scan progress, followed by a separate cast-checking phase.
+- Show analysis time and add an optional sequential comparison with the previous matching method using the same settings.
+
 ## v1.0.48
 
 - Recover tightly spaced casts even if a card price cannot be read, when separate cost-bar drops, the meter number, and two card departures agree.

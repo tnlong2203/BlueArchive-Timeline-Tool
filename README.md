@@ -9,6 +9,8 @@ Turn a Blue Archive replay into an editable EX skill timeline. The app reads the
 3. In **Video**, choose a recording or paste a supported public video link. Set **Start** and **End**, or choose **Use whole video**, then click **Analyze video**.
 4. Name any unfamiliar cards when prompted. Confirmed charge and stance card labels are remembered on this computer. In **Timeline**, use **Next to review** to check flagged rows, then **Export** to save CSV or plain text.
 
+The Video tab shows progress and analysis time. Turn on **Compare old vs new (2 scans)** to time both methods on the same range; only the new timeline is saved.
+
 ## If the HUD looks different
 
 Open **Calibrate**, load a clear battle frame, and select **Auto calibrate…**. Check the proposed boxes before applying them, then use **Test readings**.
