@@ -124,6 +124,22 @@ def automatic_expiry_possible(activate_clock, departure_clock):
             activate_clock-departure_clock>=29.6)
 
 
+def action_hold_candidates(rows, holds, slot_count):
+    confirmed=list(holds)
+    # AUTO and very quick keyboard casts need not paint a selection ribbon.
+    # Only recheck a lane independently confirmed by the paid detector.
+    for row in rows:
+        slot=row.get('portrait_slot')
+        if (not row.get('portrait_certain') or type(slot) is not int
+                or not 0<=slot<slot_count or row.get('redraw_used')
+                or row.get('free_first_use') or row.get('card_cost')==0):
+            continue
+        at=row['video_seconds']
+        if not any(h.slot==slot and abs(h.end-at)<.44 for h in confirmed):
+            confirmed.append(Hold(at-.12,at,slot,0))
+    return sorted(confirmed,key=lambda h:h.end)
+
+
 def agreed_price(e,pics,tess):
     vals=e.ocr_batch(pics,True,tess)
     return next((v for v,n in Counter(vals).most_common() if v and n>=2),None)
@@ -156,7 +172,7 @@ def saves(e,out,cfg,rows,slot,at,prior,after,art,tess,mode,price=None):
     result=dict(video_seconds=round(at,3),student='',portrait_slot=slot,portrait_certain=True,
                 cost_before=round(prior[2],2) if prior[2] is not None else None,
                 battle_time=clk[0] if clk else '',battle_seconds=clk[1] if clk else None,
-                skill_mode=mode,card_cost=price,track_cursor=cfg.get('track_cursor',True),
+                skill_mode=mode,mode_checked=bool(mode),card_cost=price,track_cursor=cfg.get('track_cursor',True),
                 time_unclear=not bool(clk),status='review',frame=tag+'_cast.jpg',
                 before_frame=tag+'_before.jpg',portrait_frame=tag+'_card.jpg')
     if (abs(after[0]-at)>.010 or not clock[0] or not clk or clk!=clock[0]):
@@ -223,22 +239,104 @@ def confirmed_activation_copy(e,images,rois,slot,at):
     return any(.024<=b-a<=.20 for a in hits for b in hits)
 
 
+def separate_free_and_paid(e,cfg,rows,h,holds,measurements,debit,card,tess,out,bounds):
+    """A zero exit and the next paid card can disappear almost together."""
+    from charge_modes import locate_badge
+    if h.count<2 or not debit:
+        return False
+    neighbor=next((n for n in holds if n.slot!=h.slot and n.count>=2
+                   and 0<n.start-h.end<=.22 and 0<=debit[1][0]-n.end<=.17),None)
+    if neighbor is None:
+        return False
+    prior,first,before,after=debit
+    early=[v for t,_,v in measurements if h.end-.18<=t<=h.end and v is not None]
+    bridge=[v for t,_,v in measurements if h.end+.023<=t<first[0]-.023 and v is not None]
+    if len(early)<3 or len(bridge)<3 or abs(median(early)-median(bridge))>.27:
+        return False
+    rois=cfg['portrait_rois']
+    tail=[(t,im) for t,im,b in measurements if t>=first[0]+.045 and e.resume_control_level(im)>=103]
+    for slot in (h.slot,neighbor.slot):
+        departed=[t for t,im in tail if e.empty_wordmark(e.card_preview(im,rois[slot],False))]
+        if not any(.019<=b-a<=.09 for a,b in zip(departed,departed[1:])):
+            return False
+    if any(b[0] for _,im in tail[-4:] for b in badges(im,cfg['badge_rois'][h.slot])):
+        return False
+    displays=[]
+    for t,im,_ in measurements:
+        if not neighbor.start<=t<=neighbor.end:
+            continue
+        found=locate_badge(im,cfg['badge_rois'][neighbor.slot],rois[neighbor.slot],True,True)
+        if found is None or found[1]:
+            continue
+        (x,y,factor),_=found
+        displays.append((t,im,im.crop((x-round(8*factor),y-round(9*factor),x+round(8*factor),y+round(9*factor)))))
+    price=agreed_price(e,[v[2] for v in displays],tess)
+    if not price_match(before-after,price):
+        return False
+    matches=[r for r in rows if abs(r['video_seconds']-first[0])<=.15
+             and r.get('portrait_slot') in (None,neighbor.slot)]
+    if len(matches)!=1:
+        return False
+    # Never treat stance expiry as a manual use, even with an adjacent paid cast.
+    first_free=h.end+1/cfg['sample_fps']
+    sample=min(measurements,key=lambda p:abs(p[0]-first_free))
+    clock=e.ocr_batch([e.crop(sample[1],cfg['timer_roi'])],False,tess)[0]
+    if not (bounds and clock and 0<=bounds[1]-clock[1]<29.6):
+        return False
+    paid=matches[0]
+    if not paid.get('portrait_certain'):
+        paid.update(portrait_slot=neighbor.slot,portrait_certain=True,card_cost=price)
+        tag=paid['frame'].replace('_cast.jpg','_paid_card.jpg')
+        at,im,_=displays[-1]
+        im.save(out/tag,quality=91)
+        paid['portrait_frame']=tag
+        paid['portrait_evidence']=[{'frame':tag,'offset':round((at-paid['video_seconds'])*cfg['sample_fps']),
+                                    'raised':True}]
+    saves(e,out,cfg,rows,h.slot,first_free,(card[0],card[1],median(early)),
+          sample[:2],card,tess,'stance_deactivate',0)
+    return True
+
+
+def verify_active_debt_rows(e,path,rows,cfg,tess,start,end):
+    """Paid AUTO shots can have no ribbon and debt can flash between frames."""
+    for row in rows:
+        slot=row.get('portrait_slot')
+        price=row.get('card_cost')
+        before,after=row.get('cost_before'),row.get('debt_after')
+        at=row['video_seconds']
+        if (row.get('skill_mode') or not row.get('portrait_certain') or type(slot) is not int
+                or not isinstance(before,(int,float)) or not isinstance(after,(int,float))
+                or not price_match(before-after,price)):
+            continue
+        phases=[r for r in rows if r.get('portrait_slot')==slot and
+                r.get('skill_mode') in ('stance_activate','stance_deactivate','stance_shoot') and
+                r['video_seconds']<at]
+        if not phases or max(phases,key=lambda r:r['video_seconds'])['skill_mode']=='stance_deactivate':
+            continue
+        sample=evidence(e,path,cfg,max(start,at-.55),at-.03,24)
+        hits=[(t,im,b) for t,im in sample for b in badges(im,cfg['badge_rois'][slot]) if b[0]]
+        if len({t for t,*_ in hits})<3:
+            continue
+        lower=e.ocr_batch([b[2] for _,_,b in hits],True,tess)
+        upper=e.ocr_batch([b[1] for _,_,b in hits],True,tess)
+        if verified_zero(lower) and upper.count(price)>=2:
+            row.update(skill_mode='stance_shoot',mode_checked=True)
+
 def annotate(e,path,rows,cfg,out,tess,start,end,holds):
     rois=cfg['portrait_rois']
     dual=[]
     active=[]
-    holds=list(holds)
-    for row in rows:
-        s=row.get('portrait_slot')
-        t=row['video_seconds']
-        if type(s) is int and not any(h.slot==s and abs(h.end-t)<.44 for h in holds):
-            if row.get('debt_after') is not None:
-                holds.append(Hold(t-.12,t,s,0))
-    holds.sort(key=lambda h:h.end)
+    holds=action_hold_candidates(rows,holds,len(rois))
     for h in holds:
         if h.end-start<.16: continue
         near=[r for r in rows if abs(r['video_seconds']-h.end)<.57 and
-              r.get('portrait_slot') in (None,h.slot)]
+              r.get('portrait_slot') in (None,h.slot) and not r.get('redraw_used')
+              and not r.get('free_first_use') and r.get('card_cost')!=0]
+        if h.count==0:
+            near=[r for r in near if r.get('portrait_certain') and r.get('portrait_slot')==h.slot
+                  and abs(r['video_seconds']-h.end)<.10]
+            if not near:
+                continue
         # Most ordinary confirmed casts never show stacked badges. Use a
         # cheap probe before making a dense seek.
         sample=evidence(e,path,cfg,max(start,h.end-.80),min(end or h.end+.034,h.end+.034),12)
@@ -257,12 +355,17 @@ def annotate(e,path,rows,cfg,out,tess,start,end,holds):
                 if len(retry)<2 or not verified_zero(e.ocr_batch([v[4] for v in retry],True,tess)):
                     continue
                 zeros=retry
-            if not any(v.get('skill_mode') in ('charge','shoot','charge_1','charge_2') for v in near):
-                active.append((h,zeros,near))
+            # Verified zero belongs to the active stance mechanic, even if
+            # this particular action cannot yet be distinguished from a
+            # click/cancel or a paid shot. Never teach it as Charge/Shoot.
+            if any(abs(t-h.end)<=.32 for t,*_ in zeros):
+                for r in near:
+                    if (r.get('portrait_certain') and r.get('portrait_slot')==h.slot
+                        and abs(r['video_seconds']-h.end)<=.22):
+                        r['_stance_card_seen']=True
+            active.append((h,zeros,near))
         elif near:
-            other=[v for v in near if v.get('skill_mode') not in ('charge','shoot','charge_1','charge_2')]
-            if other:
-                dual.append((h,hits,min(other,key=lambda r:abs(r['video_seconds']-h.end))))
+            dual.append((h,hits,min(near,key=lambda r:abs(r['video_seconds']-h.end))))
     if not active:return
     used_slots=set()
     activations=[]
@@ -296,7 +399,7 @@ def annotate(e,path,rows,cfg,out,tess,start,end,holds):
                     old=prior_price
             if delta is None or not price_match(delta[2]-delta[3],old):
                 continue
-            rr.update(skill_mode='stance_activate',portrait_slot=h.slot,portrait_certain=True,card_cost=old)
+            rr.update(skill_mode='stance_activate',mode_checked=True,portrait_slot=h.slot,portrait_certain=True,card_cost=old)
             if rr.get('copied_card') and not confirmed_activation_copy(e,a,rois,h.slot,rr['video_seconds']):
                 rr.pop('copied_card',None)
             # Use an actual pre-cast hold, not the later XD icon.
@@ -356,11 +459,14 @@ def annotate(e,path,rows,cfg,out,tess,start,end,holds):
             same=[r for r in near if abs(r['video_seconds']-first[0])<=.25]
             if same:
                 rr=min(same,key=lambda r:abs(r['video_seconds']-first[0]))
-                rr.update(skill_mode='stance_shoot',card_cost=shot,portrait_slot=h.slot,portrait_certain=True)
+                rr.update(skill_mode='stance_shoot',mode_checked=True,card_cost=shot,portrait_slot=h.slot,portrait_certain=True)
             elif has_minus_sign(first[1],cfg['cost_digit_roi']):
                 old=(debit[0][0],debit[0][1],prior)
                 rr=saves(e,out,cfg,rows,h.slot,first[0],old,first[:2],card,tess,'stance_shoot',shot)
                 rr['debt_after']=round(after,2)
+            continue
+        if debit and separate_free_and_paid(e,cfg,rows,h,holds,measurements,debit,card,tess,out,
+                                              anchor_clock.get(id(anchor[2]))):
             continue
         if debit or near or h.count==0: continue
         prev=[v for t,_,v in measurements if h.end-.18<=t<=h.end and v is not None]
@@ -386,6 +492,7 @@ def annotate(e,path,rows,cfg,out,tess,start,end,holds):
             continue
         rr=saves(e,out,cfg,rows,h.slot,cast_at,
                  (card[0],card[1],median(prev)),(sampled_at,im),card,tess,'stance_deactivate',0)
+    verify_active_debt_rows(e,path,rows,cfg,tess,start,end)
     return bool(used_slots)
 
 
@@ -493,6 +600,43 @@ def recent_stance_refill(e,path,cfg,tess,at):
     return len(trusted)>=3 and .05<=trusted[0]-trusted[-1]<=1.4
 
 
+def restored_pause_balance(e,path,cfg,tess,t,prior_cast=None):
+    """An obstructed cost bar does not prove a second payment."""
+    rois=cfg['portrait_rois']
+    span=evidence(e,path,cfg,t-.46,t+1.02)
+    if len(span)<29:
+        return False
+    onset=[(s,f,balance(e,f,cfg)) for s,f in span if t-.40<=s<t-(.008 if prior_cast is not None else .10) and
+           (prior_cast is None or s>prior_cast+.015)]
+    after=[(s,f,balance(e,f,cfg)) for s,f in span if t+.34<s<=t+.98 and e.resume_control_level(f)>=105]
+    a=[q for q in onset if q[2] is not None and q[2]>.48 and e.resume_control_level(q[1])>=105]
+    b=[q for q in after if q[2] is not None and q[2]>.48]
+    if len(a)<(2 if prior_cast is not None else 3) or len(b)<4:
+        return False
+    pre,post=median(q[2] for q in a[-3:]),median(q[2] for q in b[:4])
+    if not -.17<=post-pre<=.70:
+        return False
+    middle=[(s,f) for s,f in span if a[-1][0]<s<b[0][0]]
+    if (sum(balance(e,f,cfg) is None for _,f in middle)<2
+            or any(ribbon(e,f,rois) is not None for _,f in middle)):
+        return False
+    # An already confirmed outgoing slot may still be refilling. In that
+    # case check the other slots for continuity, not the already used card.
+    rois_to_compare=rois
+    if prior_cast is not None:
+        return (sum(e.resume_control_level(f)<85 for _,f in middle)>=3
+                and after[0][0]-a[-1][0]<=.95
+                and all(q[2]>=pre-.23 for q in b[:4]))
+    if any(any(e.empty_wordmark(e.card_preview(f,roi,False)) for roi in rois)
+           for _,f in middle if e.resume_control_level(f)>=105):
+        return False
+    if not all(any(same_visible_hand(e,[roi],[old[1],b[0][1],b[3][1]])
+                   for old in a[:3]) for roi in rois_to_compare):
+        return False
+    clocks=e.ocr_batch([e.crop(q[1],cfg['timer_roi']) for q in (a[0],a[-1],b[0],b[3])],False,tess)
+    valid=[v[1] for v in clocks if v and 0<=v[1]<=360]
+    return len(valid)>=3 and all(a>=b-.034 for a,b in zip(valid,valid[1:])) and 0<=valid[0]-valid[-1]<=1.05
+
 def remove_stance_flashes(e,path,rows,cfg,tess,start,end,out):
     anchors=[r for r in rows if r.get('skill_mode')=='stance_activate']
     if not anchors:return
@@ -501,6 +645,13 @@ def remove_stance_flashes(e,path,rows,cfg,tess,start,end,out):
         t=row['video_seconds']
         if row.get('portrait_certain') or row.get('student') or row.get('debt_after') is not None:
             continue
+        prior=max((v['video_seconds'] for v in rows if v.get('portrait_certain')
+                   and .08<=t-v['video_seconds']<=.20),default=None)
+        if t-.46>=start and (end is None or t+1.02<=end):
+            if prior is not None or any(.8<t-a['video_seconds']<3.5 for a in anchors):
+                if restored_pause_balance(e,path,cfg,tess,t,prior):
+                    rows.remove(row)
+                    continue
         if not any(.8<t-a['video_seconds']<20 for a in anchors):continue
         if any(abs(v['video_seconds']-t)<.52 for v in rows if v is not row):continue
         if (t-.30>=start and (end is None or t+.30<=end) and

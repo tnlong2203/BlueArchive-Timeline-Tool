@@ -89,14 +89,22 @@ def display_student(row):
     """Decorate the table/export label without changing the stored student name."""
     name = row.get('student') or ''
     if row.get('copied_card') is True:
-        return name + ' (c)' if name else 'Copied card'
-    if row.get('redraw_used'):
+        if not name:
+            return 'Copied card'
+        name += ' (c)'
+    if row.get('redraw_used') and not row.get('copied_card'):
         return f"{row.get('redraw_icon_name') or name or 'Redraw'} (0 cost, use {row['redraw_used']}/3)"
     from charge_modes import mode_label
     mode=mode_label(row)
     if name and mode:
         return f'{name} ({mode})'
+    if name and action_unclear(row):
+        return f'{name} (Check action)'
     return name
+
+
+def action_unclear(row):
+    return bool(not row.get('skill_mode') and (row.get('_stance_card_seen') or row.get('mode_conflict')))
 
 
 def display_notes(row):
@@ -2187,6 +2195,8 @@ def _analyze(source,cfg,out,start,end,defer_table):
     from redraw_cards import Tracker
     from stance_cards import Collector as StanceCollector
     stance=StanceCollector(sys.modules[__name__],cfg)
+    from stance_cost_monitor import Monitor, recover as recover_stance_debits
+    stance_debits=Monitor()
     from pause_debits import PauseDebits
     pause_debits=PauseDebits(sys.modules[__name__],cfg,tesseract)
     from debt_recovery import DebtRecovery
@@ -2488,6 +2498,8 @@ def _analyze(source,cfg,out,start,end,defer_table):
             sample=(sec,img,b)
             redraw.observe(sample)
             stance.observe(sec,img)
+            if stance.enabled:
+                stance_debits.observe(sec,b)
             pause_debits.observe(sample,rows)
             debt_recovery.observe(sample)
             zero_seeds.observe(sec,img)
@@ -2641,13 +2653,15 @@ def _analyze(source,cfg,out,start,end,defer_table):
             rows[:]=ordered
             from adaptive_portrait import add_outgoing_evidence
             add_outgoing_evidence(path,ordered,cfg,out,start,end)
-            from charge_modes import annotate_charge_modes
-            annotate_charge_modes(sys.modules[__name__],path,ordered,cfg,out,start,end)
             rows.extend(record_redraws(redraw.results,ordered,cfg,out,tesseract,cursor))
             from stance_cards import annotate, recover_adjacent_debt, remove_stance_flashes
             if stance.enabled and annotate(sys.modules[__name__],path,rows,cfg,out,tesseract,start,end,stance.holds):
                 recover_adjacent_debt(sys.modules[__name__],path,rows,cfg,out,tesseract,start,end,stance.holds)
                 remove_stance_flashes(sys.modules[__name__],path,rows,cfg,tesseract,start,end,out)
+                recover_stance_debits(sys.modules[__name__],path,cfg,rows,out,tesseract,start,end,stance_debits.windows)
+            # Stance evidence is more specific than a generic two-price redraw.
+            from charge_modes import annotate_charge_modes
+            annotate_charge_modes(sys.modules[__name__],path,sorted(rows,key=lambda r:r['video_seconds']),cfg,out,start,end)
             from battle_clock_retry import retry_battle_clocks
             retry_battle_clocks(path,sorted(rows,key=lambda row:row['video_seconds']),cfg,start,end,tesseract)
             from card_action_time import anchor_cast_times

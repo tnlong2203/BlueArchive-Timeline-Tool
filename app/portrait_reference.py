@@ -4,12 +4,9 @@ from PIL import ImageFilter
 import card_labels
 
 def family(row):
-    mode=row.get('skill_mode')
-    if mode=='stance_activate':
-        return 'stance_normal'
-    if mode in ('stance_shoot','stance_deactivate'):
-        return 'stance_active'
-    return ''
+    from special_card_labels import family as card_family
+    mode=card_family(row)
+    return mode if mode in ('stance_normal','stance_active') else ''
 
 def frame_quality(view):
     if card_labels.portrait_occluded(view):

@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.0.44
 
-- Moved the source and support files into `app/`. The Windows launcher stays at the top level.
+- Keep the Windows launcher at the top level and application files in `app/`.
+- Separate stance actions from Charge/Shoot, including fully charged one-price cards.
+- Keep manually confirmed special-card labels locally. Normal and active stance portraits are separate; individual actions still require frame evidence.
+- Cross-check card price against signed cost changes and recover spends split by the zero-to-debt transition.
 
 ## v1.0.43
 

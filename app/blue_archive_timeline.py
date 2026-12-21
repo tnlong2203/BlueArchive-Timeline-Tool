@@ -30,6 +30,7 @@ from jobs import ScanCancelled, ScanProcess
 import row_check
 import gap_review
 import card_labels
+import special_card_labels
 import auto_calibrate
 
 BASE = Path(__file__).resolve().parent
@@ -323,7 +324,7 @@ class MenuAction:
 
 
 def needs_review(row):
-    return (bool(engine.missing_row_fields(row)) or engine.is_time_unclear(row)
+    return (bool(engine.missing_row_fields(row)) or engine.is_time_unclear(row) or engine.action_unclear(row)
             or (not row.get('student') and bool(row.get('student_match_review'))))
 
 
@@ -394,7 +395,7 @@ class Workbench:
 
     def fit_theme(self):
         r=self.root
-        r.title('Blue Archive Timeline v1.0.43')
+        r.title('Blue Archive Timeline v1.0.44')
         r.geometry('1240x810')
         r.minsize(910,650)
         r.configure(bg=BG)
@@ -1110,9 +1111,13 @@ class Workbench:
 
     def remove_card(self):
         s=self.roster.selection()
-        if not self.busy and s and messagebox.askyesno('Remove label','Forget this portrait for the current video?',parent=self.root):
+        if not self.busy and s and messagebox.askyesno('Remove label','Forget this student label, including any saved special card?',parent=self.root):
             name=self.roster.item(s[0],'text')
             self.cfg['skills'][:]=[record for record in self.cfg['skills'] if record['student']!=name]
+            saved=special_card_labels.load(self.home)
+            keep=[r for r in saved if r['student']!=name]
+            if keep!=saved:
+                put_json(self.home/'special-card-labels.json',keep)
             self.update_roster()
 
     def auto_calibrate(self):
@@ -1385,7 +1390,7 @@ class Workbench:
                         (score is None or score<engine.STUDENT_AUTO_MATCH_MIN)):
                     tags=('student_review',)
                 else:
-                    tags=('missing',) if engine.missing_row_fields(r) else ('student_review',) if engine.is_time_unclear(r) else ()
+                    tags=('missing',) if engine.missing_row_fields(r) else ('student_review',) if engine.is_time_unclear(r) or engine.action_unclear(r) else ()
                 self.table.insert('','end',iid=str(i),values=vals,tags=tags)
         if select is not None and self.rows:
             iid=str(max(0,min(select,len(self.rows)-1)))
@@ -1562,7 +1567,8 @@ class Workbench:
     def name_assets(self,row,assets):
         import portrait_reference
         group=portrait_reference.family(row)
-        return [(m,f) for m,f in assets if m.get('portrait_family','')==group]
+        return [(m,f) for m,f in assets if m.get('portrait_family','')==group
+                and special_card_labels.eligible(row,m)]
 
     def portrait_frame_candidates(self,row):
         """Use the main frame and evidence explicitly linked to its casting slot."""
@@ -1698,10 +1704,41 @@ class Workbench:
         return vivid,preview,tuple(views.values())[:12]
 
     def roster_names(self):
-        return sorted({item['student'] for item in self.cfg['skills']},key=str.casefold)
+        return sorted({item['student'] for item in (*self.cfg['skills'],*special_card_labels.load(self.home))},
+                      key=str.casefold)
 
     def portrait_assets(self):
-        return engine.student_assets({**self.cfg,'_base':self.home})
+        return engine.student_assets({**self.cfg,'_base':self.home,
+                'skills':[*self.cfg['skills'],*special_card_labels.load(self.home)]})
+
+    def remember_special_card(self,row,index,slot,name,views):
+        import portrait_reference
+        kind=special_card_labels.family(row)
+        if (not kind or not row.get('mode_checked') or row.get('copied_card') or row.get('redraw_used')
+                or not row.get('portrait_certain') or slot!=row.get('portrait_slot')):
+            return
+        verified=self.verified_art(row)
+        if kind.startswith('stance_') and not verified:
+            return  # An occluded still is not a permanent stance reference.
+        candidates=verified[2][:1] if verified else self.reference_views(index,slot,views)
+        quality,crop=max(((q,v) for v in candidates
+                         if (q:=portrait_reference.frame_quality(v)) is not None),
+                         default=(0,None),key=lambda p:p[0])
+        if crop is None:
+            return
+        crop=crop.copy()
+        crop.thumbnail((48,48),Image.Resampling.LANCZOS)
+        record=portrait_record(name,crop)
+        record.update(special_family=kind,portrait_family=portrait_reference.family(row),
+                      gray_reference=True,gray_reference_quality=round(quality,2),reference_kind='color')
+        stored=special_card_labels.load(self.home)
+        assets=engine.student_assets({'skills':stored,'_base':self.home})
+        feature=engine.icon_feature(crop)[2]
+        matching={id(meta) for meta,feat in assets if meta['special_family']==kind
+                  and self.cached_portrait_gray(feature,feat[2])>=.94}
+        records=special_card_labels.updated(stored,record,lambda old:id(old) in matching)
+        if records!=stored:
+            put_json(self.home/'special-card-labels.json',records)
 
     @staticmethod
     def color_reference_rank(image,feature):
@@ -2518,7 +2555,7 @@ class Workbench:
 
     def recover_dim_auto_variants(self,assets,indexes=None):
         """An AUTO opener's dim portrait can look different from its paid normal card."""
-        data=self.auto_variant_assets(assets)
+        data=self.auto_variant_assets([(m,f) for m,f in assets if not m.get('special_family')])
         if data is None:
             return 0
         owners,known=data
@@ -2554,8 +2591,17 @@ class Workbench:
             self.name_suggestions.pop(i,None)
             if not assets or not self.automatic_student_blank(row) or not row.get('portrait_certain'):
                 continue
-            eligible=self.name_assets(row,assets)
             feat=self.row_card_feature(i)
+            if feat and not row.get('redraw_used') and not row.get('copied_card'):
+                confirmed=self.verified_art(row)
+                if confirmed or len(row.get('portrait_evidence') or ())>=2:
+                    by_form={}
+                    for meta,ref in assets:
+                        if kind:=meta.get('special_family'):
+                            q=max(self.cached_portrait_gray(v[2],ref[2]) for v in feat)
+                            by_form[kind]=max(q,by_form.get(kind,0))
+                    special_card_labels.reconcile(row,sorted(by_form.items(),key=lambda p:-p[1]))
+            eligible=self.name_assets(row,assets)
             result=engine.portrait_assessment(feat,eligible,self.cfg,self.cached_portrait_gray)
             if (not self.verified_art(row) and not str(row.get('skill_mode') or '').startswith('stance_')
                     and row.get('portrait_evidence') and len(row['portrait_evidence'])==1
@@ -2657,6 +2703,7 @@ class Workbench:
             return False
         preferred=teaching_views or views
         self.learn_reference(index,slot,name,preferred,assets)
+        self.remember_special_card(row,index,slot,name,preferred)
         self.update_roster()
         if row.get('portrait_slot')!=slot:
             getattr(self,'clear_portraits',{}).pop(row.get('frame'),None)
@@ -2665,6 +2712,11 @@ class Workbench:
             row.pop('portrait_recovered',None)
             row.pop('copied_card',None)
             row.pop('card_cost',None)
+            row.pop('skill_mode',None)
+            row.pop('_stance_card_seen',None)
+            row.pop('mode_checked',None)
+            row.pop('mode_conflict',None)
+            row.pop('visual_special_family',None)
         row.update(student=name,portrait_slot=slot,portrait_certain=True,student_confirmed=True)
         row.pop('student_manually_cleared',None)
         row.pop('student_match_review',None)
@@ -3691,15 +3743,16 @@ class StudentNamer:
                 a.refresh_rows(i,rebuild=False)
                 a.sync_review()
             t=engine.display_time(row.get('video_seconds')) or 'unknown video time'
-            self.heading.set(f'Name the student · {t}')
+            kind=special_card_labels.NAMES.get(special_card_labels.family(row))
+            self.heading.set(f'Name the student · {t}'+(f' · {kind}' if kind else ''))
             valid=type(slot) is int and 0<=slot<len(icons) and icons[slot] is not None
             self.detected_slot=slot if detected else None
             self.choice.set(slot if valid else -1)
             self.name.set('')
             self.entry.configure(values=a.roster_names())
-            assets=engine.student_assets({**a.cfg,'_base':a.home})
-            if detected:
-                assets=a.name_assets(row,assets)
+            assets=a.portrait_assets()
+            assets=(a.name_assets(row,assets) if detected
+                    else [(m,f) for m,f in assets if not m.get('special_family')])
             all_views=a.card_icons(row,all_views=True) if assets else [()]*len(icons)
             self.candidates=[engine.portrait_assessment(tuple(engine.icon_feature(img) for img in views),
                                                          assets,a.cfg,a.cached_portrait_gray)[0]

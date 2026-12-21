@@ -244,7 +244,8 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
         slot=row.get('portrait_slot')
         if not row.get('portrait_certain') or type(slot) is not int or not 0<=slot<len(cfg['portrait_rois']):
             continue
-        if row.get('redraw_used') or row.get('free_first_use') or row.get('copied_card'):
+        if (row.get('redraw_used') or row.get('free_first_use') or row.get('copied_card')
+                or row.get('_stance_card_seen') or str(row.get('skill_mode') or '').startswith('stance_')):
             continue
         pool.append((row,_source_views(engine,row,out,cfg)))
     if not any(any(v.is_dual for v in arts) for _,arts in pool):
@@ -332,4 +333,4 @@ def annotate_charge_modes(engine,path,rows,cfg,out,start,end):
         if outcome=='shoot' or outcome=='charge' and dual:
             actions[i]=(family,outcome)
     for i,(_,mode) in actions.items():
-        pool[i][0]['skill_mode']=mode
+        pool[i][0].update(skill_mode=mode,mode_checked=True)
