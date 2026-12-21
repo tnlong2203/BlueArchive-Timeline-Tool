@@ -53,6 +53,29 @@ def read_pair(samples,at):
     return a,b,c,d,early
 
 
+def meter_badge_spends(e,cfg,samples,pair,tess):
+    """Cross-check the three plateaus when card-price OCR is unreadable."""
+    a,b,c,d,early=pair
+    levels=(a[2],b[2],d[2])
+    groups=(early[-4:], [q for q in samples if b[0]<=q[0]<=c[0]],
+            [q for q in samples if d[0]<=q[0]<=d[0]+.08][:5])
+    digits=[]
+    for group,level in zip(groups,levels):
+        crops=[e.crop(im,cfg['cost_digit_roi']) for _,im,v in group
+               if v is not None and abs(v-level)<=.25]
+        counts=Counter(v for v in e.ocr_batch(crops,True,tess) if type(v) is int and 0<=v<=11)
+        strong=[v for v,n in counts.items() if n>=2]
+        if len(strong)!=1 or abs(strong[0]-level)>1.15:
+            return None
+        digits.append(strong[0])
+    result=(digits[0]-digits[1],digits[1]-digits[2])
+    # A fractional recharge can move a digit by one even when it isn't
+    # a payment; require both movements in the independent fill geometry.
+    if not all(price_match(delta,price) for delta,price in zip((a[2]-b[2],c[2]-d[2]),result)):
+        return None
+    return result
+
+
 def recover(e,path,cfg,rows,out,tess,start,end,edges):
     rois=cfg['portrait_rois']
     windows=[a for a,b in pair_windows(edges)]
@@ -92,29 +115,46 @@ def recover(e,path,cfg,rows,out,tess,start,end,edges):
         (x,slot_a),(y,slot_b)=sorted(empty)
         if not .075<=y-x<=.42:
             continue
-        # The first grey frame is not enough: both old cards must be
-        # readable and the printed prices must independently fit the drops.
+        # Printed prices take priority over the less precise meter digits.
         prices=[]
+        all_readings=[]
         for slot,spend in ((slot_a,a[2]-b[2]),(slot_b,c[2]-d[2])):
-            options={v for v in resting_prices(e,cfg,early[-5:],slot,tess) if price_match(spend,v)}
-            if len(options)!=1:
-                break
-            prices.append(options.pop())
-        if len(prices)!=2:
-            continue
-        second_empty=min(visible,key=lambda p:abs(p[0]-y-.045))[1]
-        clocks=e.ocr_batch([e.crop(f,cfg['timer_roi']) for f in (a[1],b[1],d[1],second_empty)],False,tess)
-        read=[q[1] for q in clocks if q and 0<=q[1]<=360]
-        if len(read)<3 or read[0]-read[-1]<.033 or read[0]-read[-1]>.84:
-            continue
+            readings=resting_prices(e,cfg,early[-5:],slot,tess)
+            all_readings.append(readings)
+            options={v for v in readings if price_match(spend,v)}
+            prices.append(next(iter(options)) if len(options)==1 else None)
+        if None in prices:
+            # Missing OCR in one lane must not erase a second proven debit.
+            # But don't override a visible, contradictory printed price.
+            measured=meter_badge_spends(e,cfg,samples,pair,tess)
+            if measured is None or any(
+                    (p is not None and p!=m) or (p is None and flags and m not in flags)
+                    for p,m,flags in zip(prices,measured,all_readings)):
+                continue
+        # Retain the standard clock check. If a key frame is unreadable,
+        # seek a few more frames rather than rejecting the split outright.
+        second=min(visible,key=lambda p:abs(p[0]-y-.045))
+        source=[a[:2],b[:2],d[:2],second]
+        clocks=e.ocr_batch([e.crop(im,cfg['timer_roi']) for _,im in source],False,tess)
+        read=[(t,q[1]) for (t,_),q in zip(source,clocks) if q and 0<=q[1]<=360]
+        if not (len(read)>=3 and .033<=read[0][1]-read[-1][1]<=.84):
+            extra=[(t,im) for t,im in visible if y+.028<=t<=y+.13 and t!=second[0]][:4]
+            clocks=e.ocr_batch([e.crop(im,cfg['timer_roi']) for _,im in extra],False,tess)
+            read.extend((t,q[1]) for (t,_),q in zip(extra,clocks) if q and 0<=q[1]<=360)
+            if not any(t<=d[0] and u>d[0] and .033<=v-w<=.84
+                       and abs((v-w)-(u-t))<=.16
+                       for t,v in read for u,w in read):
+                continue
         for slot,price,pre,post in ((slot_a,prices[0],a,b),(slot_b,prices[1],c,d)):
             row=saves(e,out,cfg,rows,slot,post[0],pre,post[:2],a[:2],tess,'',price)
             # Both examples came from the resting hand before the AUTO
             # transition, not from a red selection ribbon.
             row['portrait_evidence'][0]['raised']=False
             row.update(split_payment=True,auto_cast=True)
+            if price is None:
+                row['split_cost_source']='meter_badge_and_bar'
         rows.remove(old)
         n+=1
     if n:
-        print(f'Split {n} fast payment pair(s) using two prices and two departed slots.',flush=True)
+        print(f'Split {n} fast payment pair(s) using two meter drops and two departed slots.',flush=True)
     return n

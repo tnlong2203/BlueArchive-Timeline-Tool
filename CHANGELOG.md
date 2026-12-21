@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.48
+
+- Recover tightly spaced casts even if a card price cannot be read, when separate cost-bar drops, the meter number, and two card departures agree.
+- Read several nearby clock frames so a missed timer reading does not block a verified split.
+
 ## v1.0.47
 
 - Distinguish Charge from Shoot by the first card that refills the paying slot, including pauses and greyed-out redraws.
