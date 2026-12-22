@@ -24,7 +24,7 @@ def _empty_templates():
     return templates
 
 
-def empty_wordmark(preview):
+def empty_wordmark(preview, *, minimum=.74, contrast=8.):
     width,height=preview.size
     if min(width,height)<12:
         return False
@@ -41,7 +41,7 @@ def empty_wordmark(preview):
         total=lambda s: s[h:,w:]-s[: -h,w:]-s[h:,: -w]+s[: -h,: -w]
         variance=np.maximum(total(second)-total(first)**2/(w*h),1.)
         response=fftconvolve(gray,word[::-1,::-1],mode='valid')/np.sqrt(variance)
-        if np.any((response>=.74)&(variance>=(8.0**2)*w*h)):
+        if np.any((response>=minimum)&(variance>=contrast**2*w*h)):
             return True
     return False
 

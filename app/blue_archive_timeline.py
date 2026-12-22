@@ -35,7 +35,7 @@ import auto_calibrate
 import scan_timing
 import cast_playback
 
-APP_VERSION = '1.0.55'
+APP_VERSION = '1.0.56'
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
 DEMO = BASE / 'demo'
@@ -340,6 +340,16 @@ def next_review_index(rows, selected):
         if needs_review(rows[j]):
             return j
     return None
+
+
+def card_display_box(frame,roi):
+    """Fixed calibration guide showing both the raised and resting card."""
+    x,y,w,h=roi
+    left=max(0,x-round(.33*w))
+    top=max(0,y-round(1.28*h))
+    right=min(frame.width,x+w+round(.33*w))
+    bottom=min(frame.height,y+h+round(.30*h))
+    return left,top,right-left,bottom-top
 
 
 class Workbench:
@@ -1128,7 +1138,8 @@ class Workbench:
         else:
             overlays=[(engine.extended_meter_roi(self.video_frame,self.cfg) if k=='cost_bar_roi' else self.cfg[k],s)
                       for s,(k,j) in REGIONS.items() if k and j is None]
-            overlays += [(roi,str(i+1)) for i,roi in enumerate(self.cfg['portrait_rois'])]
+            overlays += [(card_display_box(self.video_frame,roi),str(i+1))
+                         for i,roi in enumerate(self.cfg['portrait_rois'])]
         self.preview.set(self.video_frame,overlays)
 
     def cal_select(self,rect):

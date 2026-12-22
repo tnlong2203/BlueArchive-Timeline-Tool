@@ -43,10 +43,14 @@ def copy_border(edges):
     a,b=sorted(edges,key=lambda q:q[1],reverse=True)[:2]
     opposite_flats=(edges[2][1]>=22 and edges[3][1]>=8 and
                     edges[2][0]+edges[3][0]>=.70)
-    return opposite_flats or (max(s[1] for s in sides)>=11 and a[1]>=12 and b[1]>=10 and a[0]+b[0]>=.54)
+    # A localized click glow can intersect both side searches briefly. Require
+    # a longer continuous rail or an additional horizontal card edge.
+    long_edge=(max(s[1] for s in sides)>=16 or max(e[1] for e in edges[2:])>=10)
+    return opposite_flats or (long_edge and max(s[1] for s in sides)>=11
+                              and a[1]>=12 and b[1]>=10 and a[0]+b[0]>=.54)
 
 
-def recent_copy(samples, roi, paid_at, fps):
+def recent_copy(samples, roi, paid_at, fps, *, paying_frame=None, same_art=None):
     """Two pre-payment sightings; a brief glow or a redraw cannot mark a row."""
     sightings={}
     for (at,image,_),raised in samples:
@@ -58,9 +62,26 @@ def recent_copy(samples, roi, paid_at, fps):
             if copy_border(border_tracks(image,roi,height)):
                 sightings[at]=(image,height)
                 break
-    if len(sightings)<2 or all(paid_at-t>1.25/fps for t in sightings):
+    if len(sightings)<2:
         return []
-    return [sightings[t] for t in sorted(sightings,reverse=True)]
+    if any(paid_at-t<=1.25/fps for t in sightings):
+        return [sightings[t] for t in sorted(sightings,reverse=True)]
+    # One overexposed frame can hide the rails immediately before the debit.
+    # Bridge that gap only if both side rails reappear on the paying frame
+    # and at least two recent portraits still match the outgoing slot.
+    if paying_frame is None or same_art is None or all(paid_at-t>2.15/fps for t in sightings):
+        return []
+    for raised in (False,True):
+        edges=border_tracks(paying_frame,roi,raised)
+        sides=sorted(edges[:2],key=lambda v:v[1],reverse=True)
+        if not (copy_border(edges) and sides[0][1]>=24 and sides[1][1]>=13
+                and sides[0][0]+sides[1][0]>=.72):
+            continue
+        linked=[sightings[t] for t in sorted(sightings,reverse=True)
+                if paid_at-t<=3.15/fps and same_art(*sightings[t],paying_frame,raised)]
+        if len(linked)>=2:
+            return linked
+    return []
 
 
 def same_releasing_portrait(before, after, roi):

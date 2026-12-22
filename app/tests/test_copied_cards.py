@@ -30,6 +30,28 @@ class CopiedCardsTests(unittest.TestCase):
             samples=[((at,im,10.0),False) for at in times]
             self.assertEqual(bool(c.recent_copy(samples,ROI,2.,20)),expected,times)
 
+    def test_flash_bridge_requires_two_previews_and_same_copy_at_payment(self):
+        older,nearer,flash,pay=object(),object(),object(),object()
+        rails=((.66,29),(.28,15),(0.,0),(0.,0))
+        faint=((0.,0),)*4
+        samples=[((at,im,6.),False) for at,im in
+                 ((1.90,older),(1.933333,nearer),(1.966667,flash))]
+        masks={older:rails,nearer:rails,flash:faint,pay:rails}
+        with patch.object(c,'border_tracks',side_effect=lambda im,*_:masks[im]):
+            self.assertFalse(c.recent_copy(samples,ROI,2.,30))
+            for chosen,result in ((set(),False),({nearer},False),({nearer,older},True)):
+                def matches(pre,raised,actor,actor_raised):
+                    return pre in chosen and actor is pay
+                self.assertEqual(bool(c.recent_copy(samples,ROI,2.,30,
+                    paying_frame=pay,same_art=matches)),result)
+            masks[pay]=((.80,30),(.08,2),(.50,22),(0.,0))
+            self.assertFalse(c.recent_copy(samples,ROI,2.,30,paying_frame=pay,same_art=lambda *_:True))
+
+    def test_short_click_glow_is_not_a_trapezoid(self):
+        flash=((.32,14),(.31,12),(0.,0),(0.,0))
+        self.assertFalse(c.copy_border(flash))
+        self.assertTrue(c.copy_border(((.36,16),*flash[1:])))
+
     def test_incomplete_geometry_is_safe(self):
         self.assertFalse(c.copy_border(c.border_tracks(frame(),(1,1,20,20),True)))
 

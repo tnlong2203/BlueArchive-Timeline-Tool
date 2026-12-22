@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.56
+
+- Preserve a copied-card label when one flash hides the blue border and the same card’s border returns at payment. Ignore short click glows that do not follow the card edge.
+- Recover zero-cost redraw shots when the count badge sits higher or an animation hides EMPTY. Track the original and copied card separately.
+- Check the meter through effects before treating an unclear balance change as a new cast. Reject false pause-menu debits and repeat readings of the same cast only when the cards, meter, and frozen timer corroborate it.
+- Show a taller, fixed card guide in Calibrate without changing the portrait-matching crop.
+
 ## v1.0.55
 
 - Prompt for a readable split-cast portrait when multiple outgoing frames confirm the same face, even if bright hair lowers its clarity score. Works on saved sessions without changing cast detection.

@@ -88,12 +88,15 @@ def display_card(row):
 def display_student(row):
     """Decorate the table/export label without changing the stored student name."""
     name = row.get('student') or ''
+    if row.get('redraw_used'):
+        redraw=row.get('redraw_icon_name') or name or 'Redraw'
+        if row.get('copied_card') and not redraw.endswith(' (c)'):
+            redraw += ' (c)'
+        return f"{redraw} (0 cost, use {row['redraw_used']}/3)"
     if row.get('copied_card') is True:
         if not name:
             return 'Copied card'
         name += ' (c)'
-    if row.get('redraw_used') and not row.get('copied_card'):
-        return f"{row.get('redraw_icon_name') or name or 'Redraw'} (0 cost, use {row['redraw_used']}/3)"
     from charge_modes import mode_label
     mode=mode_label(row)
     if name and mode:
@@ -2239,7 +2242,8 @@ def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
     from overlap_casts import Seeds, recover as recover_overlap
     zero_seeds=Seeds(cfg['portrait_rois'],moving_cancel_strip_slot,1/cfg['sample_fps'])
     redraw=Tracker(cfg['portrait_rois'],1/cfg['sample_fps'],moving_cancel_strip_slot,
-                   lambda im,roi: empty_wordmark(card_preview(im,roi,False)))
+                   lambda im,roi: empty_wordmark(card_preview(im,roi,False)),
+                   lambda im,roi: empty_wordmark(card_preview(im,roi,False),minimum=.55,contrast=12.))
     awaiting=[]
     awaiting_name=[]
     verify_edges=set()
@@ -2417,7 +2421,12 @@ def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
                 raised=slot in (raised_card(p[1],cfg['portrait_rois']),
                                 moving_cancel_strip_slot(p[1],cfg['portrait_rois']))
                 candidates[p[0]]=(p,raised)
-            copy_views=recent_copy(candidates.values(),roi,first[0],cfg['sample_fps'])
+            def same_outgoing_copy(old,old_raised,new,new_raised):
+                a=[icon_feature(v)[2] for v in card_views(old,roi,old_raised)]
+                b=[icon_feature(v)[2] for v in card_views(new,roi,new_raised)]
+                return max((aligned_gray_score(x,y) for x in a for y in b),default=0.)>=.90
+            copy_views=recent_copy(candidates.values(),roi,first[0],cfg['sample_fps'],
+                                   paying_frame=first[1],same_art=same_outgoing_copy)
             # The same raised portrait can reveal the copy rails as it
             # lowers on the first paid frame, but never after that hand turn.
             release=(not copy_views and
@@ -2710,17 +2719,23 @@ def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
             # The retries do not feed back into cast, copy, or payment detection.
             from field_retry import retry_missing_fields
             retry_missing_fields(path,ordered,cfg,start,end,tesseract,cursor)
-            from flash_veto import remove_held_meter_flashes, remove_idle_meter_flashes, remove_meter_flashes
+            from flash_veto import (remove_held_meter_flashes, remove_idle_meter_flashes,
+                                    remove_meter_flashes, remove_pause_menu_flashes)
             remove_held_meter_flashes(sys.modules[__name__],ordered,cfg,out,tesseract)
             remove_idle_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             remove_meter_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
+            remove_pause_menu_flashes(sys.modules[__name__],path,ordered,cfg,start,end,tesseract)
             rows[:]=ordered
             if not legacy_cast_matching:
                 from price_matching import recover as recover_prices
                 inferred=recover_prices(sys.modules[__name__],cfg,ordered,out,tesseract)
             from adaptive_portrait import add_outgoing_evidence
             add_outgoing_evidence(path,ordered,cfg,out,start,end)
-            rows.extend(record_redraws(redraw.results,ordered,cfg,out,tesseract,cursor))
+            free=record_redraws(redraw.results,rows,cfg,out,tesseract,cursor,path,start,end)
+            if free:
+                from flash_veto import remove_redraw_refill_flashes
+                remove_redraw_refill_flashes(sys.modules[__name__],path,rows,free,cfg,start,end)
+            rows.extend(free)
             from stance_cards import annotate, recover_adjacent_debt, remove_stance_flashes
             if stance.enabled and annotate(sys.modules[__name__],path,rows,cfg,out,tesseract,start,end,stance.holds):
                 recover_adjacent_debt(sys.modules[__name__],path,rows,cfg,out,tesseract,start,end,stance.holds)
@@ -2733,6 +2748,8 @@ def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
             retry_battle_clocks(path,sorted(rows,key=lambda row:row['video_seconds']),cfg,start,end,tesseract)
             from card_action_time import anchor_cast_times
             anchor_cast_times(sys.modules[__name__],path,rows,cfg,start,end,out,tesseract,cursor)
+            from flash_veto import remove_pause_echoes
+            remove_pause_echoes(sys.modules[__name__],path,rows,cfg,out,start,end,tesseract)
     if not nframes:
         raise ValueError('No frames decoded in the selected interval.')
     rows=[outrow for row in rows for outrow in inferred.get(id(row),[row])]
@@ -2748,21 +2765,76 @@ def _analyze(source,cfg,out,start,end,defer_table,legacy_cast_matching=False):
     return rows
 
 
-def record_redraws(releases,paid,cfg,out,tess,cursor):
+def redraw_meter_bridge(path,cfg,at,start,end):
+    """Check a blue fill through a bright effect before vetoing a zero cost shot."""
+    from statistics import median
+    lo=max(start,at-.30)
+    hi=min(end,at+.19) if end is not None else at+.19
+    if hi-lo<.30:
+        return None
+    try:
+        strip=review_frames(path,{**cfg,'sample_fps':30},lo,math.ceil((hi-lo)*30))
+    except (ValueError,OSError):
+        return None
+    old=[]; new=[]; strict_new=[]
+    for i,im in enumerate(strip):
+        t=lo+i/30
+        a,b=(meter_front(im,cfg,level) for level in (96,110))
+        if b is None or debt_balance(im,cfg) is not None:
+            continue
+        if at-.301<=t<=at-.11 and a is not None and abs(a-b)<=.23:
+            old.append(b)
+        if at-.001<=t<=at+.19:
+            strict_new.append(b)
+            if a is not None and abs(a-b)<=.23:
+                new.append(b)
+    if len(old)<3 or max(old)-min(old)>.38:
+        return None
+    balance=median(old)
+    if len(new)>=3 and min(new)>=balance-.25 and max(new)-min(new)<=.43:
+        return balance
+    # At near-zero, a flare can break the lower-threshold trace altogether;
+    # the small continuous bright segment still proves this was not a debit.
+    if (balance<.60 and len(strict_new)>=3 and max(strict_new)<=.78
+            and min(strict_new)>=balance-.20 and max(strict_new)-min(strict_new)<=.30):
+        return balance
+    return None
+
+
+def record_redraws(releases,paid,cfg,out,tess,cursor,path=None,start=0,end=None):
     """Append free casts only after the paid detector and all paid retries finish."""
     rows=[]
-    def paid_in_window(row,at,slot):
-        return (abs(row['video_seconds']-at)<=max(.15,2/cfg['sample_fps'])
-                and (not row.get('portrait_certain') or row.get('portrait_slot')==slot))
     for release in releases:
         at,actor,after_meter=release.cast
         before,prior,prior_meter=release.before
         slot=release.slot
-        if any(paid_in_window(row,at,slot) for row in paid):
+        duplicate=None
+        for row in paid:
+            delta=abs(row['video_seconds']-at)
+            same=row.get('portrait_certain') and row.get('portrait_slot')==slot
+            if same and delta<=.25 and row.get('cost_before') is None and not (
+                    row.get('card_cost') or row.get('copied_card') or row.get('debt_after') is not None
+                    or row.get('split_cost_source') or row.get('inferred_cast_group')):
+                duplicate=row
+        if any(abs(row['video_seconds']-at)<=max(.15,2/cfg['sample_fps'])
+               and (not row.get('portrait_certain') or row.get('portrait_slot')==slot)
+               and row is not duplicate for row in paid):
             continue
+        bridged=None
         if (prior_meter is None or after_meter is None or
                 prior_meter-after_meter>=cfg['cast_drop_min']*.75):
-            continue  # A concealed HUD or an actual debit is not a verified free cast.
+            bridged=redraw_meter_bridge(path,cfg,at,start,end) if path else None
+            if bridged is None:
+                continue
+        if duplicate is not None and duplicate.get('action_frame'):
+            # The detector already saw this action; only its meter hypothesis
+            # was false. Keep the earlier visible release timestamp.
+            at=duplicate['video_seconds']
+            try:
+                with Image.open(out/duplicate['action_frame']) as im:
+                    actor=im.convert('RGB')
+            except OSError:
+                pass
         clock,old_clock=ocr_batch([crop(frame,cfg['timer_roi']) for frame in (actor,prior)],False,tess)
         # Paused/gray frames sometimes read "61:xx" or "07:xx" instead of
         # "01:xx". Use nearby paid clocks to reject misreads, not a verified
@@ -2788,17 +2860,24 @@ def record_redraws(releases,paid,cfg,out,tess,cursor):
                   and .05<=release.chain_start-row['video_seconds']<=5.]
         parent=max(eligible,key=lambda row:row['video_seconds'],default={})
         clock=clock or old_clock
+        if duplicate is not None and duplicate.get('battle_time') and duplicate.get('action_frame'):
+            clock=(duplicate['battle_time'],duplicate['battle_seconds'])
         track=cfg.get('track_cursor',True)
         xy=locate_cursor(actor,cfg,cursor) if track else None
         if xy is None and track:
             xy=retry_cursor([prior],[p[1] for p in release.following],cfg,cursor)
         row=dict(video_seconds=round(at,3),student=parent.get('student',''),
                  battle_time=clock[0] if clock else '',battle_seconds=clock[1] if clock else None,
-                 cost_before=read_cost_before(prior,cfg,tess,raw=prior_meter),
+                 cost_before=(round(bridged,2) if bridged is not None
+                              else read_cost_before(prior,cfg,tess,raw=prior_meter)),
                  cursor_x=xy[0] if xy else None,cursor_y=xy[1] if xy else None,track_cursor=track,
                  time_unclear=not bool(clock),notes='' if clock else 'Time unclear',
                  portrait_slot=slot,portrait_certain=True,card_cost=0,redraw_used=4-release.uses,
                  redraw_remaining_before=release.uses,redraw_parent_frame=parent.get('frame'))
+        if parent.get('copied_card'):
+            row['copied_card']=True
+        if duplicate is not None:
+            paid.remove(duplicate)
         tag=f"free_{round(at*1000):09d}_{slot+1}"
         row['frame']=f'frames/{tag}_cast.jpg'
         row['before_frame']=f'frames/{tag}_before.jpg'

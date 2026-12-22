@@ -168,3 +168,184 @@ def remove_idle_meter_flashes(e, path, rows, cfg, start, end, tess):
         if (len(vals)>=3 and all(a>=b-.035 for a,b in zip(vals,vals[1:]))
                 and .05<=vals[0]-vals[-1]<=2.20*span+.08):
             rows.remove(row)
+
+
+def remove_redraw_refill_flashes(e,path,rows,free,cfg,start,end):
+    """Drop only weak meter candidates contradicted by a stable hand and bar."""
+    from stance_cards import evidence
+    rois=cfg['portrait_rois']
+    for row in rows[:]:
+        at=row['video_seconds']
+        if (row.get('cost_before') is not None or row.get('card_cost') or row.get('copied_card')
+                or row.get('debt_after') is not None or row.get('inferred_cast_group')
+                or not any(abs(at-f['video_seconds'])<5.0 for f in free)
+                or at-.34<start or (end is not None and at+.38>=end)
+                or any(other is not row and abs(other['video_seconds']-at)<.70 for other in rows)):
+            continue
+        strip=evidence(e,path,cfg,at-.34,at+.38)
+        if len(strip)<18 or any(e.moving_cancel_strip_slot(f,rois) is not None
+                               or e.debt_balance(f,cfg) is not None for _,f in strip):
+            continue
+        # In a full-screen effect the portraits may be covered, but all price
+        # badges can remain visible. Require them to stay fixed in every slot.
+        pre=strip[0][1]; post=strip[-1][1]
+        def badge(f,roi):
+            x,y,w,h=roi
+            return e.icon_feature(e.crop(f,(x-round(.07*w),y-round(.62*h),
+                                          round(.40*w),round(.47*h))))[2]
+        if any(e.aligned_gray_score(badge(pre,r),badge(post,r))<.96 for r in rois):
+            continue
+        if any(e.empty_wordmark(e.card_preview(f,r,False)) for _,f in strip[::3] for r in rois):
+            continue
+        # The higher threshold rejects the cyan flash. Its real fill must be
+        # continuous through the hypothesis, not merely recover much later.
+        v=[(t,e.meter_front(f,cfg,110)) for t,f in strip]
+        before=[x for t,x in v if t<at-.10 and x is not None]
+        during=[x for t,x in v if at-.10<=t<=at+.15 and x is not None]
+        after=[x for t,x in v if t>at+.15 and x is not None]
+        if (min(map(len,(before,during,after)))>=4 and max(before)-min(before)<=.35
+                and min(during+after)>=median(before)-.24
+                and max(during)-min(during)<=.36 and abs(median(after)-median(before))<=.55):
+            rows.remove(row)
+
+
+def paused_snapshot_agrees(live,paused,digits,clocks,fills):
+    """A bright-to-paused transition with the same balance and frozen clock."""
+    if len(live)!=3 or len(paused)!=3 or any(len(a)!=6 for a in (digits,clocks,fills)):
+        return False
+    if min(live)<105 or min(live)-max(paused)<40 or max(paused)-min(paused)>15:
+        return False
+    if digits[0] is None or len(set(digits))!=1 or any(v is None for v in (*clocks,*fills)):
+        return False
+    earlier,later=clocks[:3],clocks[3:]
+    if not (max(later)-min(later)<=.034 and earlier[0]-earlier[-1]>=.055 and
+            -.035<=earlier[-1]-later[0]<=.35):
+        return False
+    # Measure fractional fill too: equal integer badges can hide a small debit.
+    return (max(fills[:3])-min(fills[:3])<=.28 and max(fills[3:])-min(fills[3:])<=.18
+            and -.16<=median(fills[3:])-median(fills[:3])<=.30)
+
+
+def remove_pause_menu_flashes(e,path,rows,cfg,start,end,tess):
+    """Reject an unassigned spend only when a pause preserves the exact HUD."""
+    from stance_cards import evidence,ribbon
+    rois=cfg['portrait_rois']
+    for row in rows[:]:
+        at=row['video_seconds']
+        if (row.get('portrait_certain') or row.get('redraw_used') or row.get('free_first_use')
+                or row.get('copied_card') or row.get('card_cost') is not None
+                or row.get('debt_after') is not None or row.get('split_cost_source')
+                or row.get('inferred_cast_group') or at-.30<start or (end is not None and at+.50>end)
+                or any(r is not row and abs(r['video_seconds']-at)<.30 for r in rows)):
+            continue
+        strip=evidence(e,path,cfg,at-.30,at+.50)
+        if len(strip)<24:
+            continue
+        images=[im for _,im in strip]
+        live=[images[i] for i in (1,3,6)]
+        paused=[images[i] for i in (16,19,23)]
+        live_level=[e.resume_control_level(f) for f in live]
+        paused_level=[e.resume_control_level(f) for f in paused]
+        if min(live_level)<105 or min(live_level)-max(paused_level)<40 or max(paused_level)-min(paused_level)>15:
+            continue
+        if any(ribbon(e,f,rois) is not None for f in images):
+            continue
+        pair=(*live,*paused)
+        if any(e.empty_wordmark(e.card_preview(f,r,False)) for f in pair for r in rois):
+            continue
+        # The dialog can cover the top half of a card while leaving enough
+        # lower artwork to compare the same lane in the two stable snapshots.
+        for x,y,w,h in rois:
+            low=(x+round(.15*w),y+round(.52*h),round(.70*w),round(.36*h))
+            art=[e.icon_feature(e.crop(f,low))[2] for f in pair]
+            if min(e.aligned_gray_score(art[0],v) for v in art[1:])<.91:
+                break
+        else:
+            fills=[e.slash_meter_geometry(f,cfg) for f in pair]
+            if any(v is None for v in fills):
+                continue
+            digits=e.ocr_batch([e.crop(f,cfg['cost_digit_roi']) for f in pair],True,tess)
+            timer=e.ocr_batch([e.crop(f,cfg['timer_roi']) for f in pair],False,tess)
+            if paused_snapshot_agrees(live_level,paused_level,digits,[a[1] if a else None for a in timer],fills):
+                rows.remove(row)
+
+
+def pause_echo_phase(real,echo):
+    """Only an unconfirmed cost edge in the same proven slot can be an echo."""
+    if (not real.get('portrait_certain') or not echo.get('portrait_certain')
+            or real.get('portrait_slot')!=echo.get('portrait_slot')):
+        return None
+    paid,weak=real.get('cost_before'),echo.get('cost_before')
+    a,b=real.get('battle_seconds'),echo.get('battle_seconds')
+    if paid is None or a is None or b is None:
+        return None
+    ahead=real['video_seconds']-echo['video_seconds']
+    if .30<=ahead<=.72 and weak is not None and abs(paid-weak)<=.12 and abs(a-b)<=.035:
+        return 'before'
+    # The first paid release and the unconfirmed meter echo have nearly
+    # the same battle-clock tick. The caller still checks a zero balance.
+    if -.19<=ahead<0 and weak is None and abs(a-.033-b)<=.020:
+        return 'after'
+    return None
+
+
+def remove_pause_echoes(e,path,rows,cfg,out,start,end,tess):
+    """Remove a meter echo of one corroborated queued release, never a new lane."""
+    from PIL import Image
+    from stance_cards import evidence,ribbon
+    rois=cfg['portrait_rois']
+    protected=lambda r: (r.get('redraw_used') or r.get('free_first_use')
+                         or r.get('copied_card') or r.get('debt_after') is not None
+                         or r.get('split_cost_source') or r.get('inferred_cast_group')
+                         or r.get('skill_mode') or r.get('card_cost') is not None)
+    queued=[r for r in rows if r.get('timing_source')=='queued_at_resume'
+            and r.get('action_frame') and r.get('portrait_certain') and not protected(r)
+            and r.get('cost_before') is not None and r.get('battle_seconds') is not None]
+    for echo in rows[:]:
+        if (echo.get('timing_source')!='cost_drop' or not echo.get('portrait_certain')
+                or protected(echo) or echo.get('battle_seconds') is None):
+            continue
+        at=echo['video_seconds']
+        slot=echo.get('portrait_slot')
+        if type(slot) is not int or not 0<=slot<len(rois):
+            continue
+        for real in queued:
+            phase=pause_echo_phase(real,echo)
+            if phase is None:
+                continue
+            lo=at+.14
+            hi=min(at+.43,real['video_seconds']-.05) if phase=='before' else at+.33
+            if lo<start or (end is not None and hi>end):
+                continue
+            strip=evidence(e,path,cfg,lo,hi)
+            if len(strip)<5:
+                continue
+            pics=[f for _,f in strip]
+            levels=[e.resume_control_level(im) for im in pics]
+            if max(levels)>96 or max(levels)-min(levels)>14:
+                continue
+            held=[ribbon(e,im,rois) for im in pics]
+            if phase=='before':
+                if held.count(slot)<len(held)-1:
+                    continue
+                vals=[e.slash_meter_geometry(f,cfg) for f in pics]
+                if any(v is None or abs(v-real['cost_before'])>.17 for v in vals):
+                    continue
+            elif (any(v is not None for v in held)
+                  or any((v:=e.bar_estimate(f,cfg)) is None or not 0<=v<=.65 for f in pics)
+                  or any(e.debt_balance(f,cfg) is not None for f in pics)):
+                continue
+            def features(row):
+                try:
+                    with Image.open(out/row['before_frame']) as im:
+                        return [e.icon_feature(v)[2] for raised in (False,True)
+                                for v in e.card_views(im.convert('RGB'),rois[slot],raised)]
+                except (OSError,KeyError):
+                    return []
+            a,b=features(real),features(echo)
+            if max((e.aligned_gray_score(x,y) for x in a for y in b),default=0)<(.94 if phase=='before' else .86):
+                continue
+            clocks=e.ocr_batch([e.crop(pics[i],cfg['timer_roi']) for i in (0,len(pics)//2,len(pics)-1)],False,tess)
+            if all(c and abs(c[1]-echo['battle_seconds'])<=.017 for c in clocks):
+                rows.remove(echo)
+                break

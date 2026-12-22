@@ -89,6 +89,31 @@ class ZeroCostRedrawTest(unittest.TestCase):
         self.assertEqual([event.uses for event in self.tr.results],[3,2,1])
         self.assertEqual([event.chain_start for event in self.tr.results],[10.]*3)
 
+    def test_repeated_counter_step_recovers_shot_without_empty_wordmark(self):
+        self.frames(3,count=4)
+        self.frames(3,selected=True,count=5)
+        self.frames(3,count=8)
+        self.frames(2,count=3)
+        self.assertEqual(self.tr.results,[])
+        self.frames(2,count=4)
+        self.assertEqual([ev.uses for ev in self.tr.results],[3])
+
+    def test_mirrored_counter_does_not_count_an_unselected_lane(self):
+        def add(counts,selected=None,count=6):
+            frame=SimpleNamespace(counts=counts,selected=selected,empty=set(),replacement=set())
+            for _ in range(count):
+                self.tr.observe((self.time,frame,8.))
+                self.time+=.05
+        add((3,3))
+        add((3,3),selected=0)
+        add((3,3))
+        add((2,2))
+        self.assertEqual([(event.slot,event.uses) for event in self.tr.results],[(0,3)])
+
+    def test_copied_redraw_preserves_both_annotations(self):
+        row=dict(student='Example',copied_card=True,redraw_used=2)
+        self.assertEqual(timeline.display_student(row),'Example (c) (0 cost, use 2/3)')
+
     def test_inheritance_never_overwrites_existing_or_cleared_names(self):
         rows=[dict(frame='paid',student='D.Hina'),
               dict(redraw_used=1,redraw_parent_frame='paid'),
