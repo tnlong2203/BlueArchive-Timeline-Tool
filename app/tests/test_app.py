@@ -67,6 +67,32 @@ class DesktopSmoke(unittest.TestCase):
         self.app=Workbench(self.root,self.path/'appdata')
         self.root.update()
 
+    def test_version_button_shows_installed_version_and_only_marks_a_new_release(self):
+        from blue_archive_timeline import APP_VERSION, UPDATE_INTERVAL_MS
+        from app_updates import Release
+        a=self.app
+        self.assertEqual(a.update_button.cget('text'),'v'+APP_VERSION)
+        self.assertEqual(a.update_dot.winfo_manager(),'')
+        release=Release('1.0.99','https://github.com/fixture','digest',123)
+        a.receive_update_check(release,True)
+        self.assertEqual(a.update_dot.winfo_manager(),'place')
+        self.assertEqual(a.update_button.cget('text'),'v'+APP_VERSION)
+        a.receive_update_check(None,False)
+        self.assertEqual(a.update_dot.winfo_manager(),'place')
+        with patch.object(a,'offer_app_update') as offer:
+            a.update_button.invoke()
+            offer.assert_called_once()
+        a.receive_update_check(None,True)
+        self.assertEqual(a.update_dot.winfo_manager(),'')
+        a.update_root=self.path
+        with patch.object(a,'check_app_update') as check:
+            a.update_button.invoke()
+            check.assert_called_once_with(manual=True)
+        with patch.object(a,'check_app_update') as check, patch.object(self.root,'after',return_value=None) as schedule:
+            a.scheduled_update_check()
+            check.assert_called_once_with()
+            schedule.assert_called_once_with(UPDATE_INTERVAL_MS,a.scheduled_update_check)
+
     def test_auto_calibration_preview_can_cancel_or_apply_only_detected_fields(self):
         a=self.app
         a.tabs.select(a.cal)

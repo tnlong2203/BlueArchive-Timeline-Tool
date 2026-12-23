@@ -7,6 +7,7 @@ from dataclasses import asdict
 from io import BytesIO
 from hashlib import blake2b
 from argparse import ArgumentTypeError
+from http.client import HTTPException
 import time
 import json
 import math
@@ -36,7 +37,8 @@ import scan_timing
 import cast_playback
 import app_updates
 
-APP_VERSION = '1.0.57'
+APP_VERSION = '1.0.58'
+UPDATE_INTERVAL_MS = 5 * 60 * 1000
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
 DEMO = BASE / 'demo'
@@ -358,6 +360,9 @@ class Workbench:
         self.root=root
         self.update_root=update_root
         self.available_update=None
+        self.checking_update=False
+        self.manual_update_check=False
+        self.update_check_job=None
         self.home=Path(home)
         self.config_path=new_profile(self.home)
         self.settings_path=self.home/'settings.json'
@@ -429,7 +434,7 @@ class Workbench:
         self.root.bind('<Destroy>',self.on_destroy,add='+')
         self.root.protocol('WM_DELETE_WINDOW',self.close)
         if self.update_root is not None:
-            self.root.after(1200,self.check_app_update)
+            self.update_check_job=self.root.after(1200,self.scheduled_update_check)
 
     def fit_theme(self):
         r=self.root
@@ -508,11 +513,18 @@ class Workbench:
         ttk.Label(brand,text='Local video analyzer',style='Muted.TLabel').pack(anchor='w')
         common=ttk.Frame(top)
         common.pack(side='right',anchor='n',pady=7)
-        self.update_button=self.button(common,'Update…',self.offer_app_update)
         self.open_session_button=self.button(common,'Open saved session…',self.browse_session)
         self.open_session_button.pack(side='left')
         self.settings_button=self.button(common,'Settings…',self.settings_dialog)
         self.settings_button.pack(side='left',padx=(7,0))
+        version_box=ttk.Frame(common)
+        version_box.pack(side='left',padx=(7,0))
+        self.update_button=self.button(version_box,'v'+APP_VERSION,self.version_clicked)
+        self.update_button.pack()
+        self.update_dot=tk.Canvas(version_box,width=8,height=8,bg=PANEL,
+                                  highlightthickness=0,borderwidth=0)
+        self.update_dot.create_oval(0,0,8,8,fill='#ff6474',outline='')
+        self.update_dot.bind('<Button-1>',lambda _:self.version_clicked())
         self.tabs=ttk.Notebook(outer)
         self.tabs.pack(fill='both',expand=True)
         self.input=ttk.Frame(self.tabs,padding=12)
@@ -850,10 +862,8 @@ class Workbench:
                     self.logline(data)
                     if self.scan_progress_caption is None:
                         self.notice.set(data[:130])
-                elif name=='app_update' and data:
-                    self.available_update=data
-                    self.update_button.configure(text='Update to v'+data.version+'…')
-                    self.update_button.pack(side='left',before=self.open_session_button,padx=(0,7))
+                elif name=='app_update':
+                    self.receive_update_check(*data)
                 elif name=='cast_duration':
                     source,duration=data
                     if source==self.cast_seek_source:
@@ -911,17 +921,56 @@ class Workbench:
         if event.widget is self.root:
             self.halt_cast_decoder()
             self.root.after_cancel(self.poll_id)
+            if self.update_check_job is not None:
+                self.root.after_cancel(self.update_check_job)
             self.cfg['skills'].clear()
             self.portrait_source=None
 
-    def check_app_update(self):
+    def scheduled_update_check(self):
+        self.check_app_update()
+        self.update_check_job=self.root.after(UPDATE_INTERVAL_MS,self.scheduled_update_check)
+
+    def version_clicked(self):
+        if self.busy:
+            return
+        if self.available_update is not None:
+            self.offer_app_update()
+        elif self.update_root is None:
+            messagebox.showinfo('App version','Blue Archive Timeline v'+APP_VERSION,parent=self.root)
+        else:
+            self.notice.set('Checking for app updates…')
+            self.check_app_update(manual=True)
+
+    def check_app_update(self,manual=False):
+        self.manual_update_check=self.manual_update_check or manual
+        if self.checking_update:
+            return
+        self.checking_update=True
         def check():
             try:
-                release=app_updates.check(APP_VERSION)
-            except (OSError,ValueError):
-                return  # Offline, rate-limited, or no published update; analysis still works.
-            self.message_queue.put(('app_update',release))
+                result=(app_updates.check(APP_VERSION),True)
+            except (OSError,ValueError,HTTPException):
+                result=(None,False)
+            self.message_queue.put(('app_update',result))
         threading.Thread(target=check,daemon=True).start()
+
+    def receive_update_check(self,release,succeeded):
+        manual=self.manual_update_check
+        self.manual_update_check=self.checking_update=False
+        if succeeded:
+            self.available_update=release
+            if release:
+                self.update_dot.place(relx=1,x=-6,y=3,anchor='ne')
+            else:
+                self.update_dot.place_forget()
+        if manual and not self.busy:
+            if succeeded and release:
+                self.notice.set(f'App update v{release.version} available.')
+                self.offer_app_update()
+            elif succeeded:
+                self.notice.set('Blue Archive Timeline is up to date.')
+            else:
+                self.notice.set('Could not check for updates. Try again when online.')
 
     def offer_app_update(self):
         release=self.available_update

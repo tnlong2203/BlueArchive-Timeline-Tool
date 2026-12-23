@@ -27,7 +27,7 @@ MAX_FILES = 1500
 MAX_EXPANDED = 96 * 1024 * 1024
 VERSION = r'(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})'
 PACKAGE = re.compile(rf'v({VERSION})-[0-9a-f]{{32}}\Z')
-PART = re.compile(r'[a-zA-Z0-9._-]{1,180}\Z')
+PART = re.compile(r'[a-zA-Z0-9._ -]{1,180}\Z')
 DEVICES = {'CON','PRN','AUX','NUL'} | {f'{s}{n}' for s in ('COM','LPT') for n in range(1,10)}
 REQUIRED = ('launch_blue_archive_timeline.pyw','blue_archive_timeline.py','app_updates.py',
             'timeline.py','config.json','requirements.txt','tessdata/eng.traineddata')
@@ -123,8 +123,8 @@ def check(current):
 
 
 def _valid_part(part):
-    return (PART.fullmatch(part) and part not in ('.','..') and not part.endswith('.')
-            and part.split('.',1)[0].upper() not in DEVICES)
+    return (PART.fullmatch(part) and part not in ('.','..') and not part.endswith(('.', ' '))
+            and part.split('.',1)[0].rstrip().upper() not in DEVICES)
 
 
 def _unpack(archive,package,version):

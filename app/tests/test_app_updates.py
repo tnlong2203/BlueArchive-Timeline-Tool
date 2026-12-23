@@ -75,8 +75,14 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(u.load_active(self.root))
         self.assertEqual((self.root/'settings.json').read_text(),'keep me')
 
+    def test_accepts_the_windows_launcher_name_in_full_archive(self):
+        full=archive((PREFIX+'/Start Blue Archive Timeline.bat','setup'))
+        staged=self.stage(full)
+        self.assertTrue((staged.package/'app'/'timeline.py').is_file())
+        self.assertFalse((staged.package/'Start Blue Archive Timeline.bat').exists())
+
     def test_unsafe_and_case_colliding_names_rejected(self):
-        unsafe=('../outside.py','app/../outside.py','app/Bad:thing','app/CON.txt','app/timeline.PY',
+        unsafe=('../outside.py','app/../outside.py','app/Bad:thing','app/CON.txt','app/CON .txt','app/with-space ','app/timeline.PY',
                 'app/trailing.','app\\bad')
         for name in unsafe:
             with self.subTest(name=name),self.assertRaises(ValueError):

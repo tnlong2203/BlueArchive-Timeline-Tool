@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.58
+
+- Show the installed version at the top right and a red dot when a new release is available. Check on startup, every five minutes, or on demand.
+- Accept release ZIPs with valid spaces in filenames and publish a separate in-app asset compatible with v1.0.57.
+
 ## v1.0.57
 
 - Check for published updates when the Windows app opens. Install only when requested, verify the release ZIP, and try the new app before switching the launcher.
