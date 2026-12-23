@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import time
 import traceback
 
 BASE=Path(__file__).resolve().parent
@@ -56,6 +58,17 @@ def main():
     log=None
     try:
         home.mkdir(parents=True,exist_ok=True)
+        import app_updates
+        trial=sys.argv[1:]==['--update-trial']
+        install=app_updates.install_root(BASE)
+        if not trial and BASE.parent==install and not (install/'.git').exists():
+            selected=app_updates.load_active(install)
+            if selected:
+                script=selected.package/'app'/'launch_blue_archive_timeline.pyw'
+                subprocess.Popen(app_updates.launch_args(script),cwd=script.parent)
+                return 0
+        if trial and BASE.parent==install:
+            raise ValueError('Updates must be tested in their staged folder.')
         os.environ.update(load_launch_tools(home))
         # pythonw does not necessarily have Python stdin/stdout/stderr handles.
         if sys.stdout is None or sys.stderr is None:
@@ -65,7 +78,23 @@ def main():
             if sys.stderr is None:
                 sys.stderr=log
         import blue_archive_timeline
-        blue_archive_timeline.main()
+        def ready(root):
+            package=BASE.parent
+            root.withdraw()
+            (package/'startup.ready').touch(exist_ok=False)
+            deadline=time.monotonic()+30
+            def reveal():
+                selected=app_updates.load_active(install)
+                if selected and selected.package==package:
+                    root.deiconify()
+                elif time.monotonic()<deadline:
+                    root.after(100,reveal)
+                else:
+                    root.destroy()
+            root.after(100,reveal)
+
+        blue_archive_timeline.main(on_ready=ready if trial else None,
+                                   update_root=install if sys.platform=='win32' and not (install/'.git').exists() else None)
         return 0
     except Exception as exc:
         try:
@@ -73,7 +102,8 @@ def main():
                 traceback.print_exc(file=diagnostic)
         except OSError:
             pass
-        show_launch_error(exc,logpath)
+        if sys.argv[1:]!=['--update-trial']:
+            show_launch_error(exc,logpath)
         return 1
     finally:
         sys.stdout,sys.stderr=original

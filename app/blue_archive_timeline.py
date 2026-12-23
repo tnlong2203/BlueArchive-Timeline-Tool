@@ -34,8 +34,9 @@ import special_card_labels
 import auto_calibrate
 import scan_timing
 import cast_playback
+import app_updates
 
-APP_VERSION = '1.0.56'
+APP_VERSION = '1.0.57'
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
 DEMO = BASE / 'demo'
@@ -353,8 +354,10 @@ def card_display_box(frame,roi):
 
 
 class Workbench:
-    def __init__(self,root,home=HOME):
+    def __init__(self,root,home=HOME,update_root=None):
         self.root=root
+        self.update_root=update_root
+        self.available_update=None
         self.home=Path(home)
         self.config_path=new_profile(self.home)
         self.settings_path=self.home/'settings.json'
@@ -425,6 +428,8 @@ class Workbench:
         self.poll_id=self.root.after(75,self.poll)
         self.root.bind('<Destroy>',self.on_destroy,add='+')
         self.root.protocol('WM_DELETE_WINDOW',self.close)
+        if self.update_root is not None:
+            self.root.after(1200,self.check_app_update)
 
     def fit_theme(self):
         r=self.root
@@ -503,6 +508,7 @@ class Workbench:
         ttk.Label(brand,text='Local video analyzer',style='Muted.TLabel').pack(anchor='w')
         common=ttk.Frame(top)
         common.pack(side='right',anchor='n',pady=7)
+        self.update_button=self.button(common,'Update…',self.offer_app_update)
         self.open_session_button=self.button(common,'Open saved session…',self.browse_session)
         self.open_session_button.pack(side='left')
         self.settings_button=self.button(common,'Settings…',self.settings_dialog)
@@ -796,6 +802,7 @@ class Workbench:
         state(self.next_issue,has_rows and any(needs_review(r) for r in self.rows))
         state(self.open_session_button,not self.busy)
         state(self.settings_button,not self.busy)
+        state(self.update_button,not self.busy)
         i=self.current()
         timed=(i is not None and i<len(self.rows)
                and self.playback_bounds(i) is not None)
@@ -843,6 +850,10 @@ class Workbench:
                     self.logline(data)
                     if self.scan_progress_caption is None:
                         self.notice.set(data[:130])
+                elif name=='app_update' and data:
+                    self.available_update=data
+                    self.update_button.configure(text='Update to v'+data.version+'…')
+                    self.update_button.pack(side='left',before=self.open_session_button,padx=(0,7))
                 elif name=='cast_duration':
                     source,duration=data
                     if source==self.cast_seek_source:
@@ -902,6 +913,43 @@ class Workbench:
             self.root.after_cancel(self.poll_id)
             self.cfg['skills'].clear()
             self.portrait_source=None
+
+    def check_app_update(self):
+        def check():
+            try:
+                release=app_updates.check(APP_VERSION)
+            except (OSError,ValueError):
+                return  # Offline, rate-limited, or no published update; analysis still works.
+            self.message_queue.put(('app_update',release))
+        threading.Thread(target=check,daemon=True).start()
+
+    def offer_app_update(self):
+        release=self.available_update
+        if not release or self.busy:
+            return
+        selected=self.current()
+        if (selected is not None and getattr(self,'review_snapshot',None) is not None
+            and self.editor_snapshot()!=self.review_snapshot):
+            messagebox.showinfo('App update','Save your row edits before updating.',parent=self.root)
+            return
+        if not messagebox.askyesno('App update',
+                                   f'Install v{release.version} and restart? Saved timelines and settings will stay on this computer.',
+                                   parent=self.root):
+            return
+        def start():
+            self.store_settings()
+            root=self.update_root
+            def install():
+                package=app_updates.stage(root,release)
+                try:
+                    if (package.package/'app'/'requirements.txt').read_bytes().splitlines()!= (BASE/'requirements.txt').read_bytes().splitlines():
+                        raise ValueError('This release changes Python dependencies. Install it from GitHub Releases and run setup once.')
+                    app_updates.activate(root,package)
+                except Exception:
+                    shutil.rmtree(package.package,ignore_errors=True)
+                    raise
+            self.background('Downloading and verifying the update…',install,lambda _:self.root.after_idle(self.root.destroy))
+        self.safe(start)
 
     def background(self,message,worker,then,cancel_job=None):
         if self.busy:
@@ -4256,9 +4304,14 @@ class StudentNamer:
             self.app.notice.set('Student names saved. Use Name students to review any remaining blanks.')
 
 
-def main():
+def main(on_ready=None,update_root=None):
     r=tk.Tk()
-    Workbench(r)
+    if on_ready:
+        r.withdraw()
+    Workbench(r,update_root=update_root)
+    r.update_idletasks()
+    if on_ready:
+        on_ready(r)
     r.mainloop()
 
 if __name__=='__main__':

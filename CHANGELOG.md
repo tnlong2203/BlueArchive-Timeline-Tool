@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.57
+
+- Check for published updates when the Windows app opens. Install only when requested, verify the release ZIP, and try the new app before switching the launcher.
+
 ## v1.0.56
 
 - Preserve a copied-card label when one flash hides the blue border and the same card’s border returns at payment. Ignore short click glows that do not follow the card edge.
