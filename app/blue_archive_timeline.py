@@ -37,7 +37,7 @@ import scan_timing
 import cast_playback
 import app_updates
 
-APP_VERSION = '1.0.58'
+APP_VERSION = '1.0.59'
 UPDATE_INTERVAL_MS = 5 * 60 * 1000
 BASE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share')) / 'BlueArchiveTimeline'
@@ -55,6 +55,14 @@ COLS = [('video_seconds','Video time',101),('battle_time','Battle time',101),
         ('notes','Notes',125)]
 EDIT = [('video_seconds','Video time'),('battle_time','Battle countdown'),
         ('cost_before','Cost before'),('student','Student'),('cursor','Cursor (X, Y)'),('manual_note','Notes')]
+
+
+def session_output_override(settings):
+    if 'session_output' in settings:
+        return settings['session_output']
+    legacy = settings.get('output')
+    old_default = str(Path.home()/'Documents'/'Blue Archive Timelines')
+    return legacy if legacy != old_default else None
 
 
 def read_json(path):
@@ -385,7 +393,8 @@ class Workbench:
         self.cpu_workers=tk.StringVar(value=str(self.cfg.get('ocr_workers','Auto')))
         cap=self.cfg.get('cost_meter_cap','Auto')
         self.cost_cap=tk.StringVar(value=cap if cap=='Auto' else f'{cap:g}')
-        self.output=tk.StringVar(value=self.settings.get('output',str(Path.home()/'Documents'/'Blue Archive Timelines')))
+        self.default_output=app_updates.install_root(BASE)/'Timeline Sessions'
+        self.output=tk.StringVar(value=session_output_override(self.settings) or str(self.default_output))
         self.notice=tk.StringVar(value='Ready. Choose a video or open a saved timeline.')
         self.selection=tk.StringVar(value='Battle clock')
         self.video_frame=None
@@ -517,14 +526,15 @@ class Workbench:
         self.open_session_button.pack(side='left')
         self.settings_button=self.button(common,'Settings…',self.settings_dialog)
         self.settings_button.pack(side='left',padx=(7,0))
-        version_box=ttk.Frame(common)
+        version_box=ttk.Frame(common,style='Panel.TFrame',padding=(10,7))
         version_box.pack(side='left',padx=(7,0))
-        self.update_button=self.button(version_box,'v'+APP_VERSION,self.version_clicked)
-        self.update_button.pack()
+        self.version_label=ttk.Label(version_box,text='v'+APP_VERSION,style='Panel.TLabel')
+        self.version_label.pack(side='left',padx=(0,12))
         self.update_dot=tk.Canvas(version_box,width=8,height=8,bg=PANEL,
                                   highlightthickness=0,borderwidth=0)
         self.update_dot.create_oval(0,0,8,8,fill='#ff6474',outline='')
-        self.update_dot.bind('<Button-1>',lambda _:self.version_clicked())
+        self.refresh_update_button=self.button(common,'Refresh',self.refresh_app_update)
+        self.refresh_update_button.pack(side='left',padx=(5,0))
         self.tabs=ttk.Notebook(outer)
         self.tabs.pack(fill='both',expand=True)
         self.input=ttk.Frame(self.tabs,padding=12)
@@ -814,7 +824,7 @@ class Workbench:
         state(self.next_issue,has_rows and any(needs_review(r) for r in self.rows))
         state(self.open_session_button,not self.busy)
         state(self.settings_button,not self.busy)
-        state(self.update_button,not self.busy)
+        state(self.refresh_update_button,not self.busy)
         i=self.current()
         timed=(i is not None and i<len(self.rows)
                and self.playback_bounds(i) is not None)
@@ -930,13 +940,12 @@ class Workbench:
         self.check_app_update()
         self.update_check_job=self.root.after(UPDATE_INTERVAL_MS,self.scheduled_update_check)
 
-    def version_clicked(self):
+    def refresh_app_update(self):
         if self.busy:
+            self.notice.set('Wait for the current operation to finish before checking for updates.')
             return
-        if self.available_update is not None:
-            self.offer_app_update()
-        elif self.update_root is None:
-            messagebox.showinfo('App version','Blue Archive Timeline v'+APP_VERSION,parent=self.root)
+        if self.update_root is None:
+            self.notice.set('In-app updates are available in the installed Windows app.')
         else:
             self.notice.set('Checking for app updates…')
             self.check_app_update(manual=True)
@@ -960,7 +969,7 @@ class Workbench:
         if succeeded:
             self.available_update=release
             if release:
-                self.update_dot.place(relx=1,x=-6,y=3,anchor='ne')
+                self.update_dot.place(relx=1,x=-8,rely=.5,anchor='e')
             else:
                 self.update_dot.place_forget()
         if manual and not self.busy:
@@ -1060,7 +1069,9 @@ class Workbench:
         if p:self.output.set(p)
 
     def store_settings(self):
-        put_json(self.settings_path,{'source':self.source.get(),'output':self.output.get(),
+        output=self.output.get().strip()
+        put_json(self.settings_path,{'source':self.source.get(),
+                  'session_output':output if output and Path(output)!=self.default_output else None,
                   'start':self.start.get().strip() or '0:00','end':self.end.get().strip(),
                   'track_cursor':self.track_cursor.get(),'text_columns':self.text_columns})
 
@@ -1467,7 +1478,10 @@ class Workbench:
         self.background('Reading the selected HUD regions…',work,done)
 
     def browse_session(self):
-        folder=filedialog.askdirectory(title='Open a timeline session folder',parent=self.root)
+        base=Path(self.output.get().strip() or self.default_output).expanduser()
+        start=base if base.is_dir() else self.default_output.parent
+        folder=filedialog.askdirectory(title='Open a timeline session folder',parent=self.root,
+                                       initialdir=str(start))
         if folder:self.safe(lambda:self.open_session(Path(folder)))
 
     def open_session(self,folder,demo=False,prompt=False):

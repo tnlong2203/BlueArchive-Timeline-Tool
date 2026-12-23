@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.59
+
+- Save new sessions in `Timeline Sessions` beside the launcher by default. Keep custom locations and leave existing sessions untouched.
+- Show the installed version and red update dot in a read-only box, with a separate Refresh button on its right.
+
 ## v1.0.58
 
 - Show the installed version at the top right and a red dot when a new release is available. Check on startup, every five minutes, or on demand.

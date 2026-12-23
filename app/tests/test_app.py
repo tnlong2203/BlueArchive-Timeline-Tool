@@ -67,31 +67,50 @@ class DesktopSmoke(unittest.TestCase):
         self.app=Workbench(self.root,self.path/'appdata')
         self.root.update()
 
-    def test_version_button_shows_installed_version_and_only_marks_a_new_release(self):
+    def test_version_is_read_only_and_refresh_checks_even_when_update_is_known(self):
         from blue_archive_timeline import APP_VERSION, UPDATE_INTERVAL_MS
         from app_updates import Release
         a=self.app
-        self.assertEqual(a.update_button.cget('text'),'v'+APP_VERSION)
+        self.assertEqual(a.version_label.winfo_class(),'TLabel')
+        self.assertEqual(a.version_label.cget('text'),'v'+APP_VERSION)
+        self.assertGreater(a.refresh_update_button.winfo_rootx(),a.version_label.winfo_rootx())
         self.assertEqual(a.update_dot.winfo_manager(),'')
         release=Release('1.0.99','https://github.com/fixture','digest',123)
         a.receive_update_check(release,True)
         self.assertEqual(a.update_dot.winfo_manager(),'place')
-        self.assertEqual(a.update_button.cget('text'),'v'+APP_VERSION)
+        self.assertEqual(a.version_label.cget('text'),'v'+APP_VERSION)
         a.receive_update_check(None,False)
         self.assertEqual(a.update_dot.winfo_manager(),'place')
-        with patch.object(a,'offer_app_update') as offer:
-            a.update_button.invoke()
-            offer.assert_called_once()
+        a.update_root=self.path
+        with patch.object(a,'check_app_update') as check, patch.object(a,'offer_app_update') as offer:
+            a.refresh_update_button.invoke()
+            check.assert_called_once_with(manual=True)
+            offer.assert_not_called()
+            a.manual_update_check=True
+            a.receive_update_check(release,True)
+            offer.assert_called_once_with()
         a.receive_update_check(None,True)
         self.assertEqual(a.update_dot.winfo_manager(),'')
-        a.update_root=self.path
-        with patch.object(a,'check_app_update') as check:
-            a.update_button.invoke()
-            check.assert_called_once_with(manual=True)
         with patch.object(a,'check_app_update') as check, patch.object(self.root,'after',return_value=None) as schedule:
             a.scheduled_update_check()
             check.assert_called_once_with()
             schedule.assert_called_once_with(UPDATE_INTERVAL_MS,a.scheduled_update_check)
+
+    def test_sessions_default_to_the_launcher_folder_and_custom_paths_survive(self):
+        from blue_archive_timeline import session_output_override
+        a=self.app
+        self.assertEqual(a.default_output,ROOT.parent/'Timeline Sessions')
+        self.assertEqual(a.output.get(),str(a.default_output))
+        a.store_settings()
+        self.assertIsNone(read_json(a.settings_path)['session_output'])
+        existing=Path.home()/'Documents'/'Blue Archive Timelines'
+        self.assertIsNone(session_output_override({'output':str(existing)}))
+        custom=str(self.path/'my sessions')
+        self.assertEqual(session_output_override({'output':custom}),custom)
+        a.output.set(custom)
+        a.store_settings()
+        self.assertEqual(session_output_override(read_json(a.settings_path)),custom)
+        self.assertEqual(session_output_override({'session_output':str(existing)}),str(existing))
 
     def test_auto_calibration_preview_can_cancel_or_apply_only_detected_fields(self):
         a=self.app

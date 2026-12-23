@@ -11,9 +11,11 @@ Turn a Blue Archive replay into an editable EX skill timeline. The app reads the
 
 The Video tab shows scan progress and elapsed analysis time. In Timeline, select a cast and click **Play preview** to start up to five seconds before it and play through the rest of the analyzed range. Click or drag the seek bar to jump to a different video time. The table highlights the current row. While playing, select a row to jump to its cast time. Playback needs a local copy; the saved cast frame is still available without it.
 
+New sessions go into **Timeline Sessions** next to the launcher by default. You can choose another folder in **Settings**. Existing sessions are not moved.
+
 ## Updates
 
-The version button is at the top right. The Windows app checks for published releases on launch and every five minutes while it is open. A red dot means an update is available. Click the button to review and install an update, or to check now. Saved timelines and settings stay in place. If you are on v1.0.56 or older, install the Windows setup ZIP once. If you are offline, the app opens normally.
+The top-right box shows the installed version. A red dot marks an available update. The Windows app checks at launch and every five minutes. Click **Refresh** beside the version to check now and review any update before installing. If you are on v1.0.56 or older, install the Windows setup ZIP once.
 
 [Maintainer release checklist](docs/publishing.md)
 
